@@ -7,11 +7,13 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import statistics
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import db, market
 from .config import get, http_client
@@ -34,6 +36,9 @@ MARKETS = {
 INVENTORY_TTL = 6 * 3600  # Steam строго ограничивает частоту запросов инвентаря
 PRICES_TTL = 3600
 COOLDOWN = 45 * 60
+FILE_STALE = 7 * 24 * 3600  # файл инвентаря старше недели — напоминаем сохранить заново
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+FILE_KEYS = {730: ("730", "cs"), 570: ("570", "dota"), 252490: ("252490", "rust"), 440: ("440", "tf")}
 
 
 class SteamError(RuntimeError):
@@ -89,12 +94,54 @@ def _inventory(sid: str, appid: int, ctx: int) -> dict:
             time.sleep(1.5)
 
 
+def _file_inventory(appid: int) -> dict | None:
+    """Инвентарь, сохранённый вручную из браузера (Cmd+S) в data/: steam_730.json, cs2.json, cs2_16.json и т. п.
+    Все подходящие файлы игры объединяются (например, обычные предметы и защищённые от обмена)."""
+    assets: dict[str, dict] = {}
+    descs: dict[str, dict] = {}
+    files: list[Path] = []
+    for p in sorted(DATA_DIR.glob("*.json")):
+        stem = re.sub(r"^steam[_-]?", "", p.stem.lower())
+        if not stem.startswith(FILE_KEYS[appid]):
+            continue
+        try:
+            j = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(j, dict) or not ("assets" in j or "total_inventory_count" in j):
+            continue
+        a = j.get("assets") or []
+        if any(int(x.get("appid", appid)) != appid for x in a):
+            continue
+        files.append(p)
+        for x in a:
+            assets[f"{x.get('contextid')}_{x['assetid']}"] = x
+        for d in j.get("descriptions") or []:
+            descs[f"{d['classid']}_{d.get('instanceid', '0')}"] = d
+    if not files:
+        return None
+    return {"assets": list(assets.values()), "descriptions": descs, "total": len(assets),
+            "fetched": max(p.stat().st_mtime for p in files), "file": ", ".join(p.name for p in files)}
+
+
+def files_present() -> bool:
+    return any(_file_inventory(g[0]) for g in GAMES)
+
+
 def inventory(appid: int, ctx: int, force: bool = False) -> dict:
+    f = _file_inventory(appid)
+    if not configured():
+        if f is None:
+            raise SteamError("не задан STEAM_PROFILE и нет сохранённого файла инвентаря")
+        return f
     sid = steam_id()
     key = f"steam:inv:{sid}:{appid}"
+    cached = db.get(key, None)
+    # из файла и из сети берём более свежий снимок
+    best = max((x for x in (f, cached) if x), key=lambda x: x.get("fetched") or 0, default=None)
     # «Обновить данные» не чаще раза в 15 минут: Steam легко блокирует частые запросы
-    if (v := db.get(key, INVENTORY_TTL if not force else 15 * 60)) is not None:
-        return v
+    if best and time.time() - (best.get("fetched") or 0) < (15 * 60 if force else INVENTORY_TTL):
+        return best
     try:
         # после 429 Steam продлевает блокировку на каждый повтор — выжидаем паузу
         if (until := db.get("steam:cooldown", None)) and until > time.time():
@@ -112,11 +159,13 @@ def inventory(appid: int, ctx: int, force: bool = False) -> dict:
         db.invalidate("steam:strikes")
         return v
     except Exception as e:  # noqa: BLE001
-        old = db.get(key, None)
-        if old is None:
+        if best is None:
             raise
-        old["stale_error"] = str(e)
-        return old
+        best = dict(best)
+        # свежий файл из браузера — полноценный источник, без предупреждения
+        if not best.get("file") or time.time() - best["fetched"] > FILE_STALE:
+            best["stale_error"] = str(e)
+        return best
 
 
 # --- цены ---------------------------------------------------------------------
@@ -210,7 +259,8 @@ def summary(force: bool = False, extra: list[dict] | None = None) -> dict:
                 d = inv["descriptions"].get(k) or {}
                 lock = _lock_until(d)
                 # продаваемые: на рынке сейчас или станут после окончания трейд-бана
-                if not (d.get("marketable") or lock or d.get("market_marketable_restriction")):
+                # (market_marketable_restriction есть почти у всех предметов, включая медали, — не признак)
+                if not (d.get("marketable") or lock):
                     continue
                 name = d.get("market_hash_name") or d.get("name")
                 m = merged.setdefault(name, {"name": name, "game": gname, "qty": 0, "manual": 0, "lock": None,
@@ -229,7 +279,8 @@ def summary(force: bool = False, extra: list[dict] | None = None) -> dict:
         merged = {k: m for k, m in merged.items() if m["qty"] > 0}
         if not merged:
             if inv:
-                games.append({"game": gname, "items": 0, "value": 0.0, "net": 0.0, "fetched": inv.get("fetched")})
+                games.append({"game": gname, "items": 0, "value": 0.0, "net": 0.0, "fetched": inv.get("fetched"),
+                              "file": inv.get("file")})
             continue
         src = _sources(appid, tm_base, lis_slug, warnings)
         g_value = g_net = 0.0
@@ -254,7 +305,7 @@ def summary(force: bool = False, extra: list[dict] | None = None) -> dict:
             rows.append(m)
         games.append({"game": gname, "items": sum(m["qty"] for m in merged.values()),
                       "value": g_value, "net": g_net, "fetched": inv.get("fetched") if inv else None,
-                      "inventory": inv is not None})
+                      "inventory": inv is not None, "file": inv.get("file") if inv else None})
     warnings += [f"Steam ({', '.join(g)}): {msg}" for msg, g in errors.items()]
     rows.sort(key=lambda r: -r["value"])
     return {

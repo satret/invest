@@ -162,7 +162,7 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict, t
     # Steam
     st = None
     st_rub = None
-    if steam.configured() or settings.get("steam_items"):
+    if steam.configured() or steam.files_present() or settings.get("steam_items"):
         try:
             st = steam.summary(force, settings.get("steam_items", []))
             warnings += st["warnings"]

@@ -727,7 +727,7 @@ function renderSteam(c) {
     const stats = [
       ["По рынку", rub(st.total_rub), "медиана цен трёх площадок"],
       ["Если продать сейчас", rub(st.net_rub), "лучшая площадка минус комиссия"],
-      ...st.games.filter((g) => g.items).map((g) => [g.game, rub(g.value), `${g.items} предм.` + (g.fetched ? ` · инвентарь ${new Date(g.fetched * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : " · только вручную")]),
+      ...st.games.filter((g) => g.items).map((g) => [g.game, rub(g.value), `${g.items} предм.` + (g.fetched ? ` · ${g.file ? "файл" : "инвентарь"} ${new Date(g.fetched * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : " · только вручную")]),
     ];
     const cell = (r, k) => (r.prices[k] == null ? `<span class="muted">—</span>` : (r.net_market === k ? `<b>${rub(r.prices[k])}</b>` : rub(r.prices[k])));
     const flags = (r) => [

@@ -130,7 +130,7 @@
     <div id="capLoading" class="loading" hidden>Собираю балансы со всех площадок…</div>
     <div class="kpis" id="capKpis"></div>
     <div class="card"><h2>Капитал по дням</h2>
-      <p class="hint">Все счета Т-Инвестиций — с первого дня по операциям. БКС, Bybit, позиции «вручную» и кредит — по снимкам: приложение сохраняет их в каждый день, когда вы его открываете, начиная с <span id="capSince"></span>.</p>
+      <p class="hint">Все счета Т-Инвестиций — с первого дня по операциям. БКС, Bybit, Steam, позиции «вручную» и кредит — по снимкам: приложение сохраняет их в каждый день, когда вы его открываете, начиная с <span id="capSince"></span>.</p>
       <div class="chart" id="capChart"></div></div>
     <div class="card" id="mmCard" hidden><h2>Фонды денежного рынка: доход на год вперёд</h2>
       <div class="chips" id="mmChips"></div>
@@ -143,6 +143,17 @@
       <div class="credit-row"><button class="btn" id="manualAdd">+ Сумма</button><button class="btn" id="manualAddFund">+ Фонд или бумага</button>
         <button class="btn primary" id="manualSave">Сохранить</button><span class="muted" id="manualSaved"></span></div>
     </div>
+    <div class="card"><h2>Steam</h2><div id="steamBox"></div>
+      <details class="steam-manual"><summary>Добавить предмет вручную</summary>
+        <p class="hint">Для предметов, которых нет в инвентаре: например, свежая покупка под трейд-баном или инвентарь недоступен.
+          Если предмет потом появится в инвентаре, ручная строка не задвоит его.</p>
+        <div id="steamManualList"></div>
+        <div class="steam-add"><select id="steamGame"></select>
+          <input id="steamName" list="steamNames" placeholder="Название, например M4A1-S | Vaporwave (Field-Tested)">
+          <datalist id="steamNames"></datalist>
+          <input id="steamQty" type="number" min="1" value="1">
+          <button class="btn primary" id="steamAdd">Добавить</button><span class="muted" id="steamSaved"></span></div>
+      </details></div>
     <div class="card"><h2>Bybit</h2><div id="bybitBox"></div></div>
     <div class="card" id="bybitFlowsCard" hidden><h2>Bybit: пополнения и выводы</h2><div id="bybitFlows"></div>
       <div class="chart" id="bybitChart"></div><div id="bybitOps"></div></div>

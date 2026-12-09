@@ -11,7 +11,7 @@ from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import capital, market
+from . import capital, market, steam
 from .demo import DemoTInvest
 from .config import DATA_DIR, WEB_DIR
 from .metrics import PERIODS, period_table, xirr
@@ -138,6 +138,8 @@ DEFAULT_SETTINGS = {
     "credit": {"enabled": False, "amount": 0.0, "account_id": ""},
     # суммы вне подключённых площадок: кошелёк Steam, Альфа и т. п.
     "manual": [],
+    # предметы Steam, которых не видно в инвентаре (например, свежая покупка под трейд-баном)
+    "steam_items": [],
 }
 
 
@@ -202,15 +204,41 @@ def save_settings(body: dict = Body(...)):
                 raise HTTPException(400, f"Валюта {cur} не поддерживается")
             items.append({"name": name, "kind": "amount", "amount": number(it, "amount", name), "currency": cur})
         s["manual"] = items
+    items = body.get("steam_items")
+    if isinstance(items, list):
+        games = {g[2] for g in steam.GAMES}
+        out = []
+        for it in items:
+            it = it or {}
+            name = str(it.get("name") or "").strip()[:120]
+            game = str(it.get("game") or "")
+            if not name:
+                continue
+            if game not in games:
+                raise HTTPException(400, f"Неизвестная игра {game}")
+            try:
+                qty = max(1, int(float(it.get("qty") or 1)))
+            except (TypeError, ValueError) as e:
+                raise HTTPException(400, f"«{name}»: количество должно быть числом") from e
+            out.append({"name": name, "game": game, "qty": qty})
+        s["steam_items"] = out
     SETTINGS_PATH.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
     return s
+
+
+@app.get("/api/steam/search")
+def steam_search(game: str, q: str):
+    try:
+        return steam.search(game, q)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Прайс-лист недоступен: {e}") from e
 
 
 @app.get("/api/capital")
 def capital_report(force: bool = False):
     data = report(accounts="", force=force, demo=False)  # все счета Т-Инвестиций
     try:
-        return _clean(capital.build(data["series"]["days"], data["series"]["value"], load_settings(), data))
+        return _clean(capital.build(data["series"]["days"], data["series"]["value"], load_settings(), data, force))
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         raise HTTPException(500, f"{type(e).__name__}: {e}") from e

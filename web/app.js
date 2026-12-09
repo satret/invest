@@ -591,7 +591,7 @@ function renderFlows() {
 
 // ---------- КАПИТАЛ ----------
 // Цвет следует за источником, а не за его местом в списке.
-const CAP_SLOT = { tinvest: 1, bybit: 2, manual: 3, bcs: 4 };
+const CAP_SLOT = { tinvest: 1, bybit: 2, manual: 3, bcs: 4, steam: 5 };
 const CURRENCIES = ["RUB", "USD", "USDT", "EUR", "CNY"];
 
 async function loadCapital(force = false) {
@@ -627,6 +627,9 @@ function renderCapital() {
       src.bybit.configured ? (src.bybit.usd != null ? `$${nf0.format(src.bybit.usd)} по курсу ЦБ ${num(c.fx.USD)} ₽` : "последний снимок") + share(src.bybit.rub)
         + (c.bybit?.history ? ` · результат <span class="${cls(c.bybit.history.profit_rub)}">${signed(c.bybit.history.profit_rub, rubShort)}</span>` : "")
         : "не подключён — нужен ключ API"],
+    ["Steam", src.steam.rub == null ? "—" : rub(src.steam.rub),
+      c.steam?.rows.length ? `${c.steam.rows.reduce((a, r) => a + r.qty, 0)} предм. · продать сейчас ≈ ${rubShort(c.steam.net_rub)}` + share(src.steam.rub)
+        : src.steam.configured ? "инвентарь пока не прочитан" : "не подключён — нужна ссылка на профиль"],
     ["Вручную", rub(src.manual.rub), `${c.manual.length} ${c.manual.length === 1 ? "позиция" : "позиций"}` + share(src.manual.rub)],
   ];
   if (c.credit) kpis.push(["Кредит", `<span class="neg">−${rub(c.credit)}</span>`, "деньги с кредиток, вычитаются (настройка на «Обзоре»)"]);
@@ -645,7 +648,7 @@ function renderCapital() {
   const dots = (data, color) => few(data)
     ? { symbol: "circle", symbolSize: 9, showSymbol: true, showAllSymbol: true, itemStyle: { color, borderColor: css("--surface"), borderWidth: 2 } }
     : { symbol: "none", itemStyle: { color } };
-  const SRC = [["tinvest", "Т-Инвестиции"], ["bcs", "БКС"], ["bybit", "Bybit"], ["manual", "Вручную"]];
+  const SRC = [["tinvest", "Т-Инвестиции"], ["bcs", "БКС"], ["bybit", "Bybit"], ["steam", "Steam"], ["manual", "Вручную"]];
   const area = (key, name, data) => ({
     name, type: "line", stack: "cap", data, connectNulls: false,
     lineStyle: { width: 0 }, areaStyle: { color: slot(CAP_SLOT[key]), opacity: 0.85 }, ...dots(data, slot(CAP_SLOT[key])),
@@ -705,9 +708,82 @@ function renderCapital() {
   renderBybitFlows(c);
   renderManual();
   renderMoneyMarket(c);
+  renderSteam(c);
   const w = $("#capWarn");
   w.hidden = !c.warnings.length;
   w.innerHTML = c.warnings.map(esc).join("<br>");
+}
+
+const STEAM_GAMES = ["CS2", "Dota 2", "Rust", "TF2"];
+
+function renderSteam(c) {
+  const st = c.steam;
+  const src = c.sources.find((x) => x.key === "steam");
+  if (!st && !src.configured) {
+    $("#steamBox").innerHTML = `<p class="hint">Steam не подключён. Добавьте в <code>.env</code> строку <code>STEAM_PROFILE=</code> со ссылкой на профиль
+      и откройте инвентарь: Профиль → Настройки приватности → «Инвентарь: открытый».</p>`;
+  } else if (st) {
+    const M = st.markets;
+    const stats = [
+      ["По рынку", rub(st.total_rub), "медиана цен трёх площадок"],
+      ["Если продать сейчас", rub(st.net_rub), "лучшая площадка минус комиссия"],
+      ...st.games.filter((g) => g.items).map((g) => [g.game, rub(g.value), `${g.items} предм.` + (g.fetched ? ` · инвентарь ${new Date(g.fetched * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : " · только вручную")]),
+    ];
+    const cell = (r, k) => (r.prices[k] == null ? `<span class="muted">—</span>` : (r.net_market === k ? `<b>${rub(r.prices[k])}</b>` : rub(r.prices[k])));
+    const flags = (r) => [
+      r.lock ? `<span class="tag" title="Трейд-бан: продать можно после этой даты">🔒 до ${ruDate(r.lock)}</span>` : "",
+      r.manual ? `<span class="tag">вручную${r.manual < r.qty ? ` +${r.manual}` : ""}</span>` : "",
+      r.price == null ? `<span class="tag">нет цены</span>` : r.illiquid ? `<span class="tag" title="Лотов на площадках меньше, чем у вас предметов">мало лотов</span>` : "",
+    ].join(" ");
+    const rows = state.steamAll ? st.rows : st.rows.slice(0, 25);
+    $("#steamBox").innerHTML =
+      `<div class="credit-stats">${stats.map(([l, v, sub]) => `<div><div class="muted">${l}</div><b>${v}</b><div class="muted">${sub}</div></div>`).join("")}</div>` +
+      (st.rows.length ? `<div class="table-wrap"><table><thead><tr><th>Предмет</th><th>Игра</th><th>Кол-во</th>` +
+        Object.values(M).map((m) => `<th>${m.name}</th>`).join("") + `<th>Цена</th><th>Стоимость</th><th>Продать сейчас</th></tr></thead><tbody>` +
+        rows.map((r) => `<tr><td class="left">${esc(r.name)} ${flags(r)}</td><td>${esc(r.game)}</td><td>${r.qty}</td>` +
+          Object.keys(M).map((k) => `<td>${cell(r, k)}</td>`).join("") +
+          `<td>${r.price == null ? "—" : rub(r.price)}</td><td>${rub(r.value)}</td><td>${r.net ? rub(r.net) : "—"}</td></tr>`).join("") +
+        `</tbody></table></div>` + (st.rows.length > 25 ? `<button class="btn" id="steamAll">${state.steamAll ? "Свернуть" : `Показать все ${st.rows.length}`}</button>` : "")
+        : `<p class="hint">Продаваемых предметов не найдено.</p>`) +
+      `<p class="hint">Цена Steam завышена (комиссия ~15 %, деньги не выводятся), поэтому предмет оценивается по минимальной цене продажи на
+      ${Object.values(M).map((m) => m.name).join(", ")}: «Цена» — медиана площадок. «Продать сейчас» — лучшая из них после комиссии продавца
+      (${Object.values(M).map((m) => `${m.name} ${pct(m.fee, 0, false)}`).join(", ")}), жирным — какая. Учитываются только продаваемые предметы
+      CS2, Dota 2, Rust и TF2. Инвентарь Steam перечитывается раз в 6 часов: Steam блокирует частые запросы.</p>`;
+    $("#steamAll")?.addEventListener("click", () => { state.steamAll = !state.steamAll; renderSteam(state.capital); });
+  } else {
+    $("#steamBox").innerHTML = `<p class="hint">Инвентарь пока не прочитан — причина внизу страницы.</p>`;
+  }
+  renderSteamManual();
+}
+
+function renderSteamManual() {
+  const items = state.steamDraft || (state.steamDraft = (state.settings?.steam_items || []).map((x) => ({ ...x })));
+  $("#steamManualList").innerHTML = items.length ? items.map((it, i) =>
+    `<div class="steam-item"><span>${esc(it.name)}</span><span class="muted">${esc(it.game)}</span><span>× ${it.qty}</span>
+      <button class="btn" data-sdel="${i}" title="Удалить">×</button></div>`).join("") : "";
+}
+
+async function saveSteamItems() {
+  const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ steam_items: state.steamDraft }) });
+  const body = await r.json();
+  if (!r.ok) { $("#steamSaved").textContent = body.detail || "Ошибка"; return; }
+  state.settings = body;
+  state.steamDraft = null;
+  $("#steamSaved").textContent = "сохранено";
+  setTimeout(() => ($("#steamSaved").textContent = ""), 1500);
+  loadCapital();
+}
+
+let steamSearchTimer;
+function steamSuggest() {
+  clearTimeout(steamSearchTimer);
+  const q = $("#steamName").value.trim();
+  if (q.length < 3) return;
+  steamSearchTimer = setTimeout(async () => {
+    const r = await fetch(`/api/steam/search?game=${encodeURIComponent($("#steamGame").value)}&q=${encodeURIComponent(q)}`);
+    if (!r.ok) return;
+    $("#steamNames").innerHTML = (await r.json()).map((x) => `<option value="${esc(x.name)}">${rub(x.price)}</option>`).join("");
+  }, 250);
 }
 
 function renderMoneyMarket(c) {
@@ -895,6 +971,21 @@ $("#refreshBtn").addEventListener("click", () => {
 $("#manualAdd").addEventListener("click", () => { state.manualDraft.push({ kind: "amount", name: "", amount: "", currency: "RUB" }); renderManual(); });
 $("#manualAddFund").addEventListener("click", () => { state.manualDraft.push({ kind: "fund", name: "", ticker: "", qty: "", cost: "", cash: "", since: "" }); renderManual(); });
 $("#manualSave").addEventListener("click", saveManual);
+$("#steamGame").innerHTML = STEAM_GAMES.map((g) => `<option>${g}</option>`).join("");
+$("#steamName").addEventListener("input", steamSuggest);
+$("#steamAdd").addEventListener("click", () => {
+  const name = $("#steamName").value.trim();
+  if (!name) return;
+  state.steamDraft.push({ name, game: $("#steamGame").value, qty: Math.max(1, parseInt($("#steamQty").value, 10) || 1) });
+  $("#steamName").value = "";
+  saveSteamItems();
+});
+$("#steamManualList").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-sdel]");
+  if (!b) return;
+  state.steamDraft.splice(+b.dataset.sdel, 1);
+  saveSteamItems();
+});
 $("#mmChips").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-mm]");
   if (!b) return;

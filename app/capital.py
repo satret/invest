@@ -10,7 +10,7 @@ import sqlite3
 import threading
 from datetime import date
 
-from . import bcs, bybit, market
+from . import bcs, bybit, market, steam
 from .config import DATA_DIR
 
 _lock = threading.Lock()
@@ -118,7 +118,8 @@ def _money_market(tinvest_report: dict | None, bc: dict | None, manual: list[dic
             "value": total_v, "income": total_i, "tax_rate": 0.13}
 
 
-def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict, tinvest_report: dict | None = None) -> dict:
+def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict, tinvest_report: dict | None = None,
+          force: bool = False) -> dict:
     today = date.today().isoformat()
     warnings: list[str] = []
     fx = fx_rates()
@@ -158,6 +159,25 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict, t
             if bc_rub is not None:
                 warnings.append("БКС: показан последний сохранённый снимок")
 
+    # Steam
+    st = None
+    st_rub = None
+    if steam.configured() or settings.get("steam_items"):
+        try:
+            st = steam.summary(force, settings.get("steam_items", []))
+            warnings += st["warnings"]
+            if st["inventory_ok"]:
+                st_rub = st["total_rub"]
+            else:  # инвентарь не прочитан: последний полный снимок, иначе хотя бы ручные предметы
+                st_rub = _last(hist.get("steam", {}))
+                if st_rub is not None:
+                    warnings.append("Steam: показан последний сохранённый снимок")
+                else:
+                    st_rub = st["total_rub"] or None
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"Steam недоступен: {e}")
+            st_rub = _last(hist.get("steam", {}))
+
     # Вручную
     manual = []
     for it in settings.get("manual", []):
@@ -189,6 +209,8 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict, t
         snap["bybit"] = by_rub
     if bc and bc["accounts"]:
         snap["bcs"] = bc_rub
+    if st and st["inventory_ok"]:  # без инвентаря снимок был бы неполным
+        snap["steam"] = st_rub
     _snapshot(today, snap)
     hist = _history()
 
@@ -198,11 +220,11 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict, t
     tinv_series = dict(zip(tinvest_days, tinvest_value))
     tinv_series[today] = tinv
     history = {"days": days, "tinvest": [tinv_series.get(d) for d in days]}
-    for src in ("bcs", "bybit", "manual", "credit"):
+    for src in ("bcs", "bybit", "steam", "manual", "credit"):
         history[src] = _ffill(hist.get(src, {}), days)
     history["first_snapshot"] = min((min(v) for v in hist.values() if v), default=today)
 
-    total = tinv + (bc_rub or 0) + (by_rub or 0) + manual_rub
+    total = tinv + (bc_rub or 0) + (by_rub or 0) + (st_rub or 0) + manual_rub
     return {
         "today": today,
         "fx": fx,
@@ -210,6 +232,8 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict, t
             {"key": "tinvest", "name": "Т-Инвестиции", "rub": tinv},
             {"key": "bcs", "name": "БКС", "rub": bc_rub, "configured": bcs.configured()},            {"key": "bybit", "name": "Bybit", "rub": by_rub,
              "usd": by["total_usd"] if by else None, "configured": bybit.configured()},
+            {"key": "steam", "name": "Steam", "rub": st_rub, "net": st["net_rub"] if st else None,
+             "configured": steam.configured()},
             {"key": "manual", "name": "Вручную", "rub": manual_rub},
         ],
         "total": total,
@@ -217,6 +241,7 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict, t
         "own": total - credit,
         "bybit": by,
         "bcs": bc,
+        "steam": st,
         "manual": manual,
         "money_market": _money_market(tinvest_report, bc, manual, warnings),
         "history": history,

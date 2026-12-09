@@ -26,7 +26,16 @@ try {
   if (saved.accounts) state.accounts = saved.accounts;
   if (saved.tab) state.tab = saved.tab;
 } catch (e) { /* без сохранённых настроек */ }
+// Параметры в адресе важнее сохранённых: ?accounts=id1,id2&tab=compare&period=1y
+{
+  const u = new URLSearchParams(location.search);
+  if (u.get("accounts")) state.accounts = u.get("accounts").split(",");
+  if (u.get("tab")) state.tab = u.get("tab");
+  if (u.get("period")) state.period = u.get("period");
+  state.demo = u.get("demo") === "1";
+}
 function save() {
+  if (state.demo) return;  // демо не перетирает настройки
   try {
     localStorage.setItem("invest-ui", JSON.stringify({
       benches: [...state.benches], period: state.period, simBench: state.simBench,
@@ -99,13 +108,14 @@ async function load(force = false) {
   $$("section[data-panel]").forEach((s) => (s.hidden = true));
   try {
     const qs = new URLSearchParams();
-    if (state.accounts && state.accounts.length) qs.set("accounts", state.accounts.join(","));
+    if (state.demo) qs.set("demo", "true");
+    else if (state.accounts && state.accounts.length) qs.set("accounts", state.accounts.join(","));
     if (force) qs.set("force", "true");
     const r = await fetch("/api/report?" + qs);
     const body = await r.json();
     if (!r.ok) throw new Error(body.detail || r.statusText);
     state.data = body;
-    $("#updated").textContent = "обновлено " + body.generated;
+    $("#updated").textContent = (body.demo ? "демо-данные · " : "обновлено ") + body.generated;
     $("#loading").hidden = true;
     renderAll();
   } catch (e) {

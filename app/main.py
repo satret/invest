@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import market
+from .demo import DemoTInvest
 from .config import WEB_DIR
 from .metrics import PERIODS, period_table, xirr
 from .portfolio import TYPE_NAMES, Model
@@ -39,8 +40,8 @@ def _clean(x):
     return x
 
 
-def build_report(account_ids: list[str] | None, force: bool) -> dict:
-    ti = TInvest()
+def build_report(account_ids: list[str] | None, force: bool, demo: bool = False) -> dict:
+    ti = DemoTInvest() if demo else TInvest()
     m = Model(ti, account_ids, force=force)
     s = m.build()
     days = s["days"]
@@ -72,6 +73,7 @@ def build_report(account_ids: list[str] | None, force: bool) -> dict:
 
     return _clean({
         "generated": time.strftime("%Y-%m-%d %H:%M"),
+        "demo": demo,
         "accounts": [
             {"id": a["id"], "name": a.get("name"), "type": ACCOUNT_TYPES.get(a.get("type"), a.get("type")),
              "opened": (a.get("openedDate") or "")[:10], "selected": any(x["id"] == a["id"] for x in m.accounts)}
@@ -108,15 +110,16 @@ def build_report(account_ids: list[str] | None, force: bool) -> dict:
 
 
 @app.get("/api/report")
-def report(accounts: str = Query("", description="id счетов через запятую"), force: bool = False):
-    ids = [a for a in accounts.split(",") if a] or None
-    key = tuple(sorted(ids)) if ids else ("*",)
+def report(accounts: str = Query("", description="id счетов через запятую"), force: bool = False,
+           demo: bool = False):
+    ids = None if demo else ([a for a in accounts.split(",") if a] or None)
+    key = ("demo",) if demo else (tuple(sorted(ids)) if ids else ("*",))
     with _lock:
         hit = _cache.get(key)
         if hit and not force and time.time() - hit[0] < TTL:
             return hit[1]
         try:
-            data = build_report(ids, force)
+            data = build_report(ids, force, demo)
         except TInvestError as e:
             raise HTTPException(400, str(e)) from e
         except Exception as e:  # noqa: BLE001

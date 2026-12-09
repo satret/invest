@@ -64,18 +64,6 @@ def moex_index(secid: str) -> Series:
     return _incremental(f"mkt:moex:{secid}", fetch)
 
 
-def moex_dividends(secid: str) -> list[dict]:
-    def load():
-        with http_client() as c:
-            r = get(c, f"https://iss.moex.com/iss/securities/{secid}/dividends.json", params={"iss.meta": "off"})
-            r.raise_for_status()
-            d = r.json()["dividends"]
-            cols = d["columns"]
-            return [dict(zip(cols, row)) for row in d["data"]]
-
-    return db.cached(f"mkt:moexdiv:{secid}", 24 * HOUR, load)
-
-
 # --- Yahoo (S&P 500) ------------------------------------------------------------
 def yahoo(symbol: str) -> Series:
     def fetch(since: date) -> Series:

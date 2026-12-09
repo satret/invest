@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Инвест-аналитика</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">Инвест-аналитика <span class="muted" id="updated"></span></div>
+  <div class="top-actions">
+    <div class="acc-picker">
+      <button id="accBtn" class="btn">Счета: все ▾</button>
+      <div id="accMenu" class="menu" hidden></div>
+    </div>
+    <button id="refreshBtn" class="btn primary" title="Заново загрузить операции, портфель и котировки">Обновить данные</button>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="overview" class="active">Обзор</button>
+  <button data-tab="compare">Сравнение с рынком</button>
+  <button data-tab="positions">Позиции</button>
+  <button data-tab="dividends">Дивиденды</button>
+  <button data-tab="flows">Пополнения</button>
+</nav>
+
+<div class="period-bar" id="periodBar"></div>
+
+<main>
+  <div id="loading" class="loading">Загружаю данные из T-Invest API и с бирж… Первый запуск занимает 1–2 минуты, дальше всё берётся из кэша.</div>
+  <div id="error" class="error" hidden></div>
+
+  <!-- ОБЗОР -->
+  <section data-panel="overview" hidden>
+    <div class="kpis" id="kpis"></div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Стоимость портфеля и вложения</h2>
+        <label class="inline">Сравнить с: <select id="simBench"></select></label>
+      </div>
+      <p class="hint">Пунктир — сколько стоил бы портфель, если бы все те же пополнения и выводы шли в выбранный индекс.</p>
+      <div class="chart" id="valueChart"></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h2>Структура портфеля</h2><div class="chart short" id="allocChart"></div></div>
+      <div class="card"><h2>Крупнейшие позиции</h2><div class="chart short" id="topChart"></div></div>
+    </div>
+    <div class="card" id="notesCard" hidden><h2>Сверка с брокером</h2><div id="notes"></div></div>
+  </section>
+
+  <!-- СРАВНЕНИЕ -->
+  <section data-panel="compare" hidden>
+    <div class="card">
+      <div class="card-head"><h2>Доходность портфеля против индексов</h2></div>
+      <div class="chips" id="benchChips"></div>
+      <p class="hint">Доходность портфеля считается методом TWR — без влияния пополнений и выводов, так же как считаются индексы. Все линии начинаются с 0 % в начале периода.</p>
+      <div class="chart tall" id="compareChart"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Доходность по периодам</h2>
+        <label class="inline"><input type="checkbox" id="annualize"> в % годовых (для периодов от года)</label></div>
+      <div class="table-wrap"><table id="periodTable"></table></div>
+      <p class="hint"><b>TWR</b> — доходность стратегии (как у индекса). <b>XIRR</b> — ваша фактическая доходность в % годовых с учётом сроков и сумм пополнений. Зелёный — портфель обогнал индекс, красный — отстал.</p>
+    </div>
+    <div class="card">
+      <h2>Если бы все пополнения шли в индекс</h2>
+      <div class="table-wrap"><table id="simTable"></table></div>
+    </div>
+    <div class="card">
+      <h2>По календарным годам</h2>
+      <div class="table-wrap"><table id="yearRetTable"></table></div>
+    </div>
+  </section>
+
+  <!-- ПОЗИЦИИ -->
+  <section data-panel="positions" hidden>
+    <div class="card">
+      <div class="card-head"><h2>Позиции</h2>
+        <label class="inline"><input type="checkbox" id="showClosed"> показать закрытые</label></div>
+      <p class="hint">Прибыль за всё время = текущая стоимость + продажи + дивиденды и купоны (за вычетом налога) − покупки − комиссии. Нажмите на строку, чтобы увидеть историю дивидендов.</p>
+      <div class="table-wrap"><table id="posTable" class="sortable"></table></div>
+    </div>
+    <div class="card" id="posDetail" hidden></div>
+  </section>
+
+  <!-- ДИВИДЕНДЫ -->
+  <section data-panel="dividends" hidden>
+    <div class="kpis" id="divKpis"></div>
+    <div class="card"><h2>Полученные дивиденды и купоны по годам</h2><div class="chart" id="divChart"></div>
+      <div class="table-wrap"><table id="divYearTable"></table></div></div>
+    <div class="card">
+      <h2>Ожидаемые дивиденды на 12 месяцев <span class="muted">— прогноз dohod.ru × текущее количество акций</span></h2>
+      <div class="chart short" id="futureChart"></div>
+      <div class="table-wrap"><table id="futureTable"></table></div>
+    </div>
+    <div class="card">
+      <h2>Как считается рост дивидендов</h2>
+      <p>Для каждой акции берётся сумма дивидендов на одну акцию за календарный год (по дате закрытия реестра, данные dohod.ru). Рост — среднегодовой темп (CAGR) за последние 5 полных лет:</p>
+      <p class="formula">CAGR = (дивиденд за последний год ÷ дивиденд 5 лет назад)<sup>1/5</sup> − 1</p>
+      <p>Например, 10 ₽ → 16,1 ₽ за 5 лет — это рост 10 % в год. Если 5 лет назад выплат не было, берётся первый год с ненулевым дивидендом. Столбец «Рост див.» есть на вкладке «Позиции».</p>
+    </div>
+    <div class="card"><h2>Дивиденды и купоны по бумагам</h2><div class="table-wrap"><table id="divTickerTable"></table></div></div>
+  </section>
+
+  <!-- ПОПОЛНЕНИЯ -->
+  <section data-panel="flows" hidden>
+    <div class="card"><h2>Пополнения и выводы по годам</h2><div class="chart" id="flowsChart"></div>
+      <div class="table-wrap"><table id="flowsTable"></table></div>
+      <p class="hint">Переводы между собственными счетами взаимно сокращаются, когда выбраны все счета. Дивиденды, выплаченные на карту (ИИС), считаются выводом.</p></div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,581 @@
+/* Инвест-аналитика: фронтенд */
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+// Цвет следует за бенчмарком, а не за порядком на экране.
+const BENCH_STYLE = {
+  IMOEX: { slot: 1 }, MCFTR: { slot: 2 }, MCFTRR: { slot: 3 }, RGBITR: { slot: 4 },
+  RGBI: { slot: 4, dash: true }, SP500_RUB: { slot: 5, dash: true }, SP500TR_RUB: { slot: 5 },
+  SP500_USD: { slot: 6 }, KEYRATE: { slot: 7 }, INFLATION: { slot: 8 },
+};
+const BENCH_ORDER = ["IMOEX", "MCFTR", "MCFTRR", "RGBI", "RGBITR", "SP500_USD", "SP500_RUB", "SP500TR_RUB", "KEYRATE", "INFLATION"];
+
+const state = {
+  data: null, tab: "overview", period: "all",
+  benches: new Set(["IMOEX", "MCFTRR", "SP500TR_RUB", "INFLATION"]),
+  simBench: "MCFTRR", showClosed: false, annualize: false,
+  sort: { key: "value", dir: -1 }, accounts: null, detail: null,
+};
+try {
+  const saved = JSON.parse(localStorage.getItem("invest-ui") || "{}");
+  if (saved.benches) state.benches = new Set(saved.benches);
+  if (saved.period) state.period = saved.period;
+  if (saved.simBench) state.simBench = saved.simBench;
+  if (saved.accounts) state.accounts = saved.accounts;
+  if (saved.tab) state.tab = saved.tab;
+} catch (e) { /* без сохранённых настроек */ }
+function save() {
+  try {
+    localStorage.setItem("invest-ui", JSON.stringify({
+      benches: [...state.benches], period: state.period, simBench: state.simBench,
+      accounts: state.accounts, tab: state.tab,
+    }));
+  } catch (e) { /* игнорируем */ }
+}
+
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const slot = (n) => css(`--s${n}`);
+const benchColor = (c) => slot(BENCH_STYLE[c]?.slot || 1);
+
+// ---------- форматирование ----------
+const nf0 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+const nf2 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+const rub = (x) => (x == null ? "—" : nf0.format(Math.round(x)) + " ₽");
+const rubShort = (x) => {
+  if (x == null) return "—";
+  const a = Math.abs(x);
+  if (a >= 1e6) return nf2.format(x / 1e6) + " млн ₽";
+  if (a >= 1e3) return nf0.format(x / 1e3) + " тыс ₽";
+  return nf0.format(x) + " ₽";
+};
+const num = (x, d = 2) => (x == null ? "—" : new Intl.NumberFormat("ru-RU", { maximumFractionDigits: d }).format(x));
+const pct = (x, d = 1, sign = true) => {
+  if (x == null || !isFinite(x)) return "—";
+  const s = (x * 100).toFixed(d).replace(".", ",");
+  return (sign && x > 0 ? "+" : "") + s + " %";
+};
+const cls = (x) => (x == null ? "" : x > 0 ? "pos" : x < 0 ? "neg" : "");
+const signed = (x, f = rub) => (x == null ? "—" : (x > 0 ? "+" : "") + f(x));
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const ruDate = (d) => (d ? d.split("-").reverse().join(".") : "—");
+
+// ---------- ECharts ----------
+const charts = {};
+function chart(id) {
+  const el = document.getElementById(id);
+  if (!charts[id]) charts[id] = echarts.init(el, null, { renderer: "svg" });
+  return charts[id];
+}
+window.addEventListener("resize", () => Object.values(charts).forEach((c) => c.resize()));
+function baseAxis() {
+  return {
+    axisLine: { lineStyle: { color: css("--axis") } },
+    axisTick: { show: false },
+    axisLabel: { color: css("--ink-2"), fontSize: 11 },
+    splitLine: { lineStyle: { color: css("--grid") } },
+  };
+}
+function baseOpts() {
+  return {
+    animation: false,
+    textStyle: { fontFamily: "system-ui, -apple-system, Segoe UI, sans-serif", color: css("--ink") },
+    grid: { left: 8, right: 16, top: 36, bottom: 8, containLabel: true },
+    legend: { top: 0, left: 0, textStyle: { color: css("--ink-2"), fontSize: 12 }, icon: "roundRect", itemWidth: 14, itemHeight: 3 },
+    tooltip: {
+      trigger: "axis", backgroundColor: css("--surface"), borderColor: css("--border"),
+      textStyle: { color: css("--ink"), fontSize: 12 }, confine: true,
+      axisPointer: { type: "line", lineStyle: { color: css("--axis") } },
+    },
+  };
+}
+
+// ---------- загрузка ----------
+async function load(force = false) {
+  $("#loading").hidden = false;
+  $("#error").hidden = true;
+  $("#refreshBtn").disabled = true;
+  $$("section[data-panel]").forEach((s) => (s.hidden = true));
+  try {
+    const qs = new URLSearchParams();
+    if (state.accounts && state.accounts.length) qs.set("accounts", state.accounts.join(","));
+    if (force) qs.set("force", "true");
+    const r = await fetch("/api/report?" + qs);
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.detail || r.statusText);
+    state.data = body;
+    $("#updated").textContent = "обновлено " + body.generated;
+    $("#loading").hidden = true;
+    renderAll();
+  } catch (e) {
+    $("#loading").hidden = true;
+    $("#error").hidden = false;
+    $("#error").textContent = "Ошибка: " + e.message;
+  } finally {
+    $("#refreshBtn").disabled = false;
+  }
+}
+
+// ---------- период ----------
+function periodRow() {
+  return state.data.periods.find((p) => p.key === state.period) || state.data.periods[0];
+}
+function periodIndex() {
+  const p = periodRow();
+  const i = state.data.series.days.indexOf(p.start);
+  return i < 0 ? 0 : i;
+}
+
+function renderPeriodBar() {
+  const bar = $("#periodBar");
+  bar.innerHTML = state.data.period_defs
+    .map((p) => `<button data-p="${p.key}" class="${p.key === state.period ? "active" : ""}">${p.label}</button>`)
+    .join("");
+  bar.hidden = !["overview", "compare"].includes(state.tab);
+}
+
+// ---------- аккаунты ----------
+function renderAccounts() {
+  const accs = state.data.accounts;
+  const sel = accs.filter((a) => a.selected);
+  $("#accBtn").textContent = "Счета: " + (sel.length === accs.length ? "все" : sel.length === 1 ? sel[0].name : sel.length + " из " + accs.length) + " ▾";
+  $("#accMenu").innerHTML =
+    accs.map((a) => `<label><input type="checkbox" value="${a.id}" ${a.selected ? "checked" : ""}>
+      <span>${esc(a.name)} <span class="muted">· ${esc(a.type)} · с ${ruDate(a.opened)}</span></span></label>`).join("") +
+    `<div class="row-actions"><button class="btn" id="accAll">Все</button><button class="btn primary" id="accApply">Применить</button></div>`;
+}
+
+// ---------- ОБЗОР ----------
+function renderOverview() {
+  const d = state.data, s = d.summary;
+  const income = s.dividends - s.div_tax + s.coupons;
+  const kpis = [
+    ["Стоимость портфеля", rub(s.value), `${s.positions} позиций, из них акций — ${s.shares_positions} (${nf0.format(s.shares)} шт.)`],
+    ["Вложено (чистые пополнения)", rub(s.invested), `пополнено ${rubShort(s.deposits)}, выведено ${rubShort(s.withdrawals)}; учтены выводы бумаг и дивиденды на карту`],
+    ["Прибыль за всё время", `<span class="${cls(s.profit)}">${signed(s.profit)}</span>`, `${pct(s.invested ? s.profit / s.invested : null)} к вложенному`],
+    ["Доходность, % годовых (XIRR)", `<span class="${cls(s.xirr)}">${pct(s.xirr)}</span>`, `TWR за всё время ${pct(s.twr)} · с ${ruDate(s.first_day)}`],
+    ["Дивиденды и купоны получено", rub(income), `дивиденды ${rubShort(s.dividends)} − налог ${rubShort(s.div_tax)}, купоны ${rubShort(s.coupons)}`],
+    ["Ожидаемые дивиденды, 12 мес", rub(s.future_div_net), `после НДФЛ 13 % · до налога ${rubShort(s.future_div_gross)}`],
+  ];
+  $("#kpis").innerHTML = kpis.map(([l, v, sub]) => `<div class="kpi"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${sub}</div></div>`).join("");
+
+  // выбор бенчмарка для симуляции
+  $("#simBench").innerHTML = BENCH_ORDER.filter((c) => d.benchmarks[c] && c !== "SP500_USD")
+    .map((c) => `<option value="${c}" ${c === state.simBench ? "selected" : ""}>${esc(d.benchmarks[c].name)}</option>`).join("");
+
+  const i0 = periodIndex();
+  const days = d.series.days.slice(i0);
+  const value = d.series.value.slice(i0);
+  const inv0 = d.series.invested[i0];
+  // «вложено» в рамках периода: стартовая стоимость + потоки периода
+  const invested = [];
+  let acc = d.series.value[i0];
+  for (let i = i0; i < d.series.days.length; i++) {
+    if (i > i0) acc += d.series.flows[i];
+    invested.push(acc);
+  }
+  const b = d.benchmarks[state.simBench]?.series || [];
+  const sim = [];
+  let units = 0;
+  for (let i = i0; i < d.series.days.length; i++) {
+    const px = b[i];
+    if (!px) { sim.push(null); continue; }
+    if (i === i0) units = d.series.value[i0] / px;
+    else if (d.series.flows[i]) units += d.series.flows[i] / px;
+    sim.push(units * px);
+  }
+  const ink = css("--ink"), sc = benchColor(state.simBench);
+  const o = baseOpts();
+  o.tooltip.valueFormatter = (v) => rub(v);
+  o.xAxis = { type: "time", ...baseAxis(), splitLine: { show: false } };
+  o.yAxis = { type: "value", ...baseAxis(), axisLabel: { ...baseAxis().axisLabel, formatter: (v) => rubShort(v) }, scale: false };
+  o.series = [
+    { name: "Стоимость портфеля", type: "line", showSymbol: false, data: days.map((x, i) => [x, value[i]]), lineStyle: { width: 2, color: ink }, itemStyle: { color: ink } },
+    { name: state.period === "all" ? "Вложено" : "Вложено (стоимость на старт + пополнения)", type: "line", step: "end", showSymbol: false, data: days.map((x, i) => [x, invested[i]]), lineStyle: { width: 1.5, color: css("--muted-series") }, itemStyle: { color: css("--muted-series") } },
+    { name: "Если бы в " + (d.benchmarks[state.simBench]?.name || ""), type: "line", showSymbol: false, data: days.map((x, i) => [x, sim[i]]), lineStyle: { width: 2, type: "dashed", color: sc }, itemStyle: { color: sc } },
+  ];
+  chart("valueChart").setOption(o, true);
+  void inv0;
+
+  // структура
+  const alloc = Object.entries(s.allocation).sort((a, b) => b[1] - a[1]);
+  const total = alloc.reduce((a, [, v]) => a + v, 0);
+  const ao = baseOpts();
+  ao.legend.show = false;
+  ao.grid = { left: 8, right: 70, top: 8, bottom: 8, containLabel: true };
+  ao.tooltip = { ...ao.tooltip, trigger: "item", formatter: (p) => `${esc(p.name)}: ${rub(p.value)} (${pct(p.value / total, 1, false)})` };
+  ao.xAxis = { type: "value", show: false };
+  ao.yAxis = { type: "category", inverse: true, data: alloc.map((a) => a[0]), ...baseAxis(), splitLine: { show: false }, axisLabel: { color: css("--ink"), fontSize: 12 } };
+  ao.series = [{ type: "bar", data: alloc.map((a) => a[1]), barWidth: 14, itemStyle: { color: slot(1), borderRadius: [0, 4, 4, 0] },
+    label: { show: true, position: "right", color: css("--ink-2"), fontSize: 11, formatter: (p) => pct(p.value / total, 0, false) } }];
+  chart("allocChart").setOption(ao, true);
+
+  const top = d.positions.filter((p) => p.open && p.value > 0).slice(0, 10);
+  const to = baseOpts();
+  to.legend.show = false;
+  to.grid = { left: 8, right: 90, top: 8, bottom: 8, containLabel: true };
+  to.tooltip = { ...to.tooltip, trigger: "item", formatter: (p) => `${esc(top[p.dataIndex].name)}<br>${rub(p.value)} · ${pct(top[p.dataIndex].weight, 1, false)}` };
+  to.xAxis = { type: "value", show: false };
+  to.yAxis = { type: "category", inverse: true, data: top.map((p) => p.ticker), ...baseAxis(), splitLine: { show: false }, axisLabel: { color: css("--ink"), fontSize: 12 } };
+  to.series = [{ type: "bar", data: top.map((p) => p.value), barWidth: 12, itemStyle: { color: slot(1), borderRadius: [0, 4, 4, 0] },
+    label: { show: true, position: "right", color: css("--ink-2"), fontSize: 11, formatter: (p) => rubShort(p.value) } }];
+  chart("topChart").setOption(to, true);
+
+  // сверка
+  const notes = [];
+  if (d.warnings.length) notes.push(...d.warnings.map(esc));
+  if (d.reconciliation.length) {
+    notes.push("Количество по операциям расходится с брокером (корпоративные действия, конвертации, заблокированные активы). В текущих цифрах используется количество брокера: " +
+      d.reconciliation.map((r) => `${esc(r.ticker)} (брокер ${num(r.broker_qty)}, по операциям ${num(r.ops_qty)})`).join(", "));
+  }
+  $("#notesCard").hidden = !notes.length;
+  $("#notes").innerHTML = `<ul class="notes">${notes.map((n) => `<li>${n}</li>`).join("")}</ul>`;
+}
+
+// ---------- СРАВНЕНИЕ ----------
+function renderCompare() {
+  const d = state.data;
+  const avail = BENCH_ORDER.filter((c) => d.benchmarks[c]);
+  $("#benchChips").innerHTML = avail.map((c) => {
+    const st = BENCH_STYLE[c] || {};
+    const sw = st.dash ? `background: repeating-linear-gradient(90deg, ${benchColor(c)} 0 4px, transparent 4px 7px)` : `background:${benchColor(c)}`;
+    return `<button data-b="${c}" class="${state.benches.has(c) ? "on" : ""}"><span class="sw" style="${sw}"></span>${esc(d.benchmarks[c].name)}</button>`;
+  }).join("");
+
+  const i0 = periodIndex();
+  const days = d.series.days.slice(i0);
+  const t0 = d.series.twr[i0];
+  const o = baseOpts();
+  o.tooltip.valueFormatter = (v) => pct(v / 100);
+  o.tooltip.order = "valueDesc";
+  o.xAxis = { type: "time", ...baseAxis(), splitLine: { show: false } };
+  o.yAxis = { type: "value", ...baseAxis(), axisLabel: { ...baseAxis().axisLabel, formatter: (v) => v + " %" } };
+  const ink = css("--ink");
+  o.series = [{
+    name: "Мой портфель", type: "line", showSymbol: false, z: 10,
+    data: days.map((x, i) => [x, +(100 * (d.series.twr[i0 + i] / t0 - 1)).toFixed(2)]),
+    lineStyle: { width: 2.5, color: ink }, itemStyle: { color: ink },
+    endLabel: { show: true, formatter: (p) => pct(p.value[1] / 100), color: ink, fontSize: 11 },
+  }];
+  for (const c of avail) {
+    if (!state.benches.has(c)) continue;
+    const ser = d.benchmarks[c].series;
+    const b0 = ser[i0];
+    if (!b0) continue;
+    const col = benchColor(c);
+    o.series.push({
+      name: d.benchmarks[c].name, type: "line", showSymbol: false,
+      data: days.map((x, i) => [x, ser[i0 + i] == null ? null : +(100 * (ser[i0 + i] / b0 - 1)).toFixed(2)]),
+      lineStyle: { width: 1.75, color: col, type: BENCH_STYLE[c]?.dash ? "dashed" : "solid" }, itemStyle: { color: col },
+    });
+  }
+  o.series.push({ type: "line", data: [], markLine: { silent: true, symbol: "none", data: [{ yAxis: 0 }], lineStyle: { color: css("--axis"), type: "solid", width: 1 }, label: { show: false } } });
+  o.grid.right = 70;
+  chart("compareChart").setOption(o, true);
+
+  // таблица периодов
+  const sel = avail.filter((c) => state.benches.has(c));
+  const ann = state.annualize;
+  const val = (r, a) => (ann && a != null ? a : r);
+  let h = `<thead><tr><th>Период</th><th>Портфель (TWR)</th><th>XIRR, % год.</th><th>Прибыль</th>` +
+    sel.map((c) => `<th>${esc(d.benchmarks[c].name)}</th>`).join("") + `</tr></thead><tbody>`;
+  for (const p of d.periods) {
+    const mine = val(p.twr, p.twr_ann);
+    h += `<tr class="${p.key === state.period ? "cell-sel" : ""}"><td>${p.label} <span class="muted">с ${ruDate(p.start)}</span></td>
+      <td class="${cls(mine)}"><b>${pct(mine)}</b></td><td class="${cls(p.xirr)}">${pct(p.xirr)}</td><td class="${cls(p.profit)}">${signed(p.profit, rubShort)}</td>`;
+    for (const c of sel) {
+      const b = p.bench[c];
+      if (!b) { h += "<td>—</td>"; continue; }
+      const bv = val(b.ret, b.ann);
+      const good = mine != null && bv != null ? (mine >= bv ? "cell-good" : "cell-bad") : "";
+      h += `<td class="${good}" title="Разница: ${pct(mine - bv)}">${pct(bv)}</td>`;
+    }
+    h += "</tr>";
+  }
+  $("#periodTable").innerHTML = h + "</tbody>";
+
+  // симуляция
+  const p = periodRow();
+  let sh = `<thead><tr><th>Куда шли деньги (${p.label.toLowerCase()})</th><th>Стоимость сейчас</th><th>Разница с портфелем</th></tr></thead><tbody>
+    <tr><td><b>Мой портфель</b></td><td><b>${rub(p.value_end)}</b></td><td></td></tr>`;
+  const rows = avail.filter((c) => c !== "SP500_USD" && p.bench[c]).map((c) => [c, p.bench[c].sim_value]).sort((a, b) => b[1] - a[1]);
+  for (const [c, v] of rows) {
+    const diff = p.value_end - v;
+    sh += `<tr><td>${esc(d.benchmarks[c].name)}</td><td>${rub(v)}</td><td class="${cls(diff)}">${signed(diff)}</td></tr>`;
+  }
+  $("#simTable").innerHTML = sh + `</tbody><tfoot><tr><td class="l" colspan="3"><span class="muted">Старт: ${rub(p.value_start)} на ${ruDate(p.start)}, чистые пополнения за период: ${rub(p.net_flows)}. Каждое пополнение «покупает» индекс по цене того дня.</span></td></tr></tfoot>`;
+
+  // календарные годы
+  const yearEnds = {};
+  d.series.days.forEach((x, i) => (yearEnds[x.slice(0, 4)] = i));
+  const years = Object.keys(yearEnds).sort();
+  const yc = ["IMOEX", "MCFTRR", "RGBITR", "SP500TR_RUB", "KEYRATE", "INFLATION"].filter((c) => d.benchmarks[c]);
+  let yh = `<thead><tr><th>Год</th><th>Портфель (TWR)</th>` + yc.map((c) => `<th>${esc(d.benchmarks[c].name)}</th>`).join("") + `</tr></thead><tbody>`;
+  let prev = 0;
+  for (const y of years) {
+    const i1 = yearEnds[y];
+    const r = d.series.twr[i1] / d.series.twr[prev] - 1;
+    yh += `<tr><td>${y}${prev === 0 ? ` <span class="muted">с ${ruDate(d.series.days[0])}</span>` : ""}${i1 === d.series.days.length - 1 ? ' <span class="muted">по сегодня</span>' : ""}</td><td class="${cls(r)}"><b>${pct(r)}</b></td>`;
+    for (const c of yc) {
+      const s = d.benchmarks[c].series;
+      const br = s[prev] && s[i1] ? s[i1] / s[prev] - 1 : null;
+      const good = br == null ? "" : r >= br ? "cell-good" : "cell-bad";
+      yh += `<td class="${good}">${pct(br)}</td>`;
+    }
+    yh += "</tr>";
+    prev = i1;
+  }
+  $("#yearRetTable").innerHTML = yh + "</tbody>";
+}
+
+// ---------- ПОЗИЦИИ ----------
+const POS_COLS = [
+  ["ticker", "Бумага", (p) => `<b>${esc(p.ticker)}</b>${p.blocked ? '<span class="tag">блок</span>' : ""}<br><span class="name" title="${esc(p.name)}">${esc(p.name)}</span>`, "l"],
+  ["qty", "Кол-во", (p) => num(p.qty, 4)],
+  ["avg_price", "Ср. цена покупки", (p) => (p.avg_price ? num(p.avg_price) + (p.currency !== "rub" ? " " + p.currency.toUpperCase() : "") : "—")],
+  ["price", "Цена", (p) => (p.price ? num(p.price) + (p.currency !== "rub" ? " " + p.currency.toUpperCase() : "") : "—")],
+  ["price_change", "Изм. цены", (p) => `<span class="${cls(p.price_change)}">${pct(p.price_change)}</span>`],
+  ["value", "Стоимость", (p) => rub(p.value)],
+  ["weight", "Доля", (p) => pct(p.weight, 1, false)],
+  ["unrealized", "Бумажная приб.", (p) => `<span class="${cls(p.unrealized)}">${p.open ? signed(p.unrealized) : "—"}</span>`],
+  ["realized", "Зафикс. приб.", (p) => `<span class="${cls(p.realized)}">${signed(p.realized)}</span>`],
+  ["income", "Дивиденды + купоны", (p) => rub(p.dividends - p.div_tax + p.coupons)],
+  ["total_pnl", "Прибыль за всё время", (p) => `<b class="${cls(p.total_pnl)}">${signed(p.total_pnl)}</b>`],
+  ["ret", "Доходность", (p) => `<span class="${cls(p.ret)}" title="${p.ret_kind}">${pct(p.ret)}</span>${p.ret_kind === "XIRR" ? '<span class="tag">год.</span>' : ""}`],
+  ["fwd_yield", "Див. дох. 12 мес", (p) => pct(p.fwd_yield, 1, false)],
+  ["yield_on_cost", "На цену покупки", (p) => pct(p.yield_on_cost, 1, false)],
+  ["dps_cagr", "Рост див. (CAGR)", (p) => (p.dps_cagr == null ? "—" : `<span class="${cls(p.dps_cagr)}">${pct(p.dps_cagr)}</span> <span class="muted">${p.dps_cagr_years} л.</span>`)],
+  ["first", "Первая покупка", (p) => ruDate(p.first)],
+];
+
+function enrichPositions() {
+  const today = state.data.series.days.at(-1);
+  for (const p of state.data.positions) {
+    p.income = p.dividends - p.div_tax + p.coupons;
+    const heldDays = p.first ? (new Date(today) - new Date(p.first)) / 864e5 : 0;
+    if (heldDays >= 365 && p.xirr != null) { p.ret = p.xirr; p.ret_kind = "XIRR"; }
+    else { p.ret = p.bought ? p.total_pnl / p.bought : null; p.ret_kind = "Прибыль ÷ сумма покупок (держим меньше года)"; }
+  }
+}
+
+function renderPositions() {
+  const rows = state.data.positions.filter((p) => state.showClosed || p.open);
+  const { key, dir } = state.sort;
+  rows.sort((a, b) => {
+    const x = a[key], y = b[key];
+    if (typeof x === "string" || typeof y === "string") return dir * String(x ?? "").localeCompare(String(y ?? ""));
+    return dir * ((x ?? -Infinity) - (y ?? -Infinity));
+  });
+  let h = "<thead><tr>" + POS_COLS.map(([k, t, , c]) => `<th data-k="${k}" class="${c || ""} ${k === key ? "sorted" + (dir > 0 ? " asc" : "") : ""}">${t}</th>`).join("") + "</tr></thead><tbody>";
+  for (const p of rows) {
+    h += `<tr class="clickable ${p.open ? "" : "closed"}" data-uid="${esc(p.uid)}">` + POS_COLS.map(([, , f, c]) => `<td class="${c || ""}">${f(p)}</td>`).join("") + "</tr>";
+  }
+  const sum = (k) => rows.reduce((a, p) => a + (p[k] || 0), 0);
+  h += `</tbody><tfoot><tr><td>Итого</td><td></td><td></td><td></td><td></td><td>${rub(sum("value"))}</td><td></td>
+    <td class="${cls(sum("unrealized"))}">${signed(sum("unrealized"))}</td><td class="${cls(sum("realized"))}">${signed(sum("realized"))}</td>
+    <td>${rub(sum("income"))}</td><td class="${cls(sum("total_pnl"))}">${signed(sum("total_pnl"))}</td><td colspan="5"></td></tr></tfoot>`;
+  $("#posTable").innerHTML = h;
+  if (state.detail) renderDetail(state.detail);
+}
+
+function renderDetail(uid) {
+  const p = state.data.positions.find((x) => x.uid === uid);
+  const box = $("#posDetail");
+  if (!p) { box.hidden = true; return; }
+  state.detail = uid;
+  box.hidden = false;
+  const mine = {};
+  for (const e of state.data.dividend_events) if (e.ticker === p.ticker && (e.type === "dividend" || e.type === "coupon")) mine[e.date.slice(0, 4)] = (mine[e.date.slice(0, 4)] || 0) + e.amount;
+  const hist = p.dps_history || {};
+  const brief = p.dohod_brief ? Object.entries(p.dohod_brief).map(([k, v]) => `${esc(k)}: <b>${esc(v)}</b>`).join(" · ") : "";
+  box.innerHTML = `<div class="card-head"><h2>${esc(p.ticker)} — ${esc(p.name)}</h2><button class="btn" id="closeDetail">Закрыть</button></div>
+    <p class="hint">Куплено на ${rub(p.bought)}, продано на ${rub(p.sold)}, комиссии ${rub(p.fees)}, налог с дивидендов ${rub(p.div_tax)}.
+    ${p.fwd_dps ? `Прогноз дивиденда на 12 мес: <b>${num(p.fwd_dps)} ₽</b> на акцию.` : ""} ${brief ? "dohod.ru — " + brief : ""}</p>
+    <div class="grid2"><div><h2>Дивиденд на акцию по годам (dohod.ru)</h2><div class="chart short" id="dpsChart"></div></div>
+    <div><h2>Мои выплаты по годам</h2><div class="chart short" id="myDivChart"></div></div></div>`;
+  $("#closeDetail").onclick = () => { state.detail = null; box.hidden = true; };
+  const years = [];
+  for (let y = new Date().getFullYear() - 15; y <= new Date().getFullYear(); y++) if (Object.keys(hist).some((k) => +k <= y)) years.push(String(y));
+  for (const y of years) hist[y] = hist[y] || 0;
+  for (const [id, xs, ys, fmt, color] of [
+    ["dpsChart", years, years.map((y) => hist[y]), (v) => num(v) + " ₽", slot(1)],
+    ["myDivChart", Object.keys(mine).sort(), Object.keys(mine).sort().map((y) => mine[y]), rub, slot(3)],
+  ]) {
+    if (charts[id]) { charts[id].dispose(); delete charts[id]; }
+    const o = baseOpts();
+    o.legend.show = false;
+    o.grid.top = 16;
+    o.tooltip.valueFormatter = fmt;
+    o.xAxis = { type: "category", data: xs, ...baseAxis(), splitLine: { show: false } };
+    o.yAxis = { type: "value", ...baseAxis(), axisLabel: { ...baseAxis().axisLabel, formatter: (v) => nf0.format(v) } };
+    o.series = [{ type: "bar", data: ys, barMaxWidth: 28, itemStyle: { color, borderRadius: [4, 4, 0, 0] } }];
+    chart(id).setOption(o, true);
+  }
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// ---------- ДИВИДЕНДЫ ----------
+function renderDividends() {
+  const d = state.data, ys = d.by_year;
+  const net = ys.map((y) => y.dividends - y.div_tax);
+  const s = d.summary;
+  const last2 = ys.slice(-2);
+  const fullYears = ys.filter((y) => y.year < String(new Date().getFullYear()));
+  let growth = null;
+  if (fullYears.length >= 2) {
+    const a = fullYears.at(-2), b = fullYears.at(-1);
+    const na = a.dividends - a.div_tax, nb = b.dividends - b.div_tax;
+    growth = na ? nb / na - 1 : null;
+  }
+  void last2;
+  $("#divKpis").innerHTML = [
+    ["Дивиденды за всё время", rub(s.dividends - s.div_tax), `до налога ${rubShort(s.dividends)}, налог ${rubShort(s.div_tax)}`],
+    ["Купоны за всё время", rub(s.coupons), ""],
+    ["Дивиденды в этом году", rub(net.at(-1)), ys.length ? `${ys.at(-1).year} год, после налога` : ""],
+    ["Рост дивидендного дохода", `<span class="${cls(growth)}">${pct(growth)}</span>`, fullYears.length >= 2 ? `${fullYears.at(-1).year} к ${fullYears.at(-2).year}` : ""],
+    ["Ожидается за 12 мес", rub(s.future_div_net), `до налога ${rubShort(s.future_div_gross)}`],
+  ].map(([l, v, sub]) => `<div class="kpi"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${sub}</div></div>`).join("");
+
+  const o = baseOpts();
+  o.tooltip.valueFormatter = rub;
+  o.xAxis = { type: "category", data: ys.map((y) => y.year), ...baseAxis(), splitLine: { show: false } };
+  o.yAxis = { type: "value", ...baseAxis(), axisLabel: { ...baseAxis().axisLabel, formatter: rubShort } };
+  o.series = [
+    { name: "Дивиденды после налога", type: "bar", stack: "a", data: net, itemStyle: { color: slot(1), borderColor: css("--surface"), borderWidth: 1 }, barMaxWidth: 40 },
+    { name: "Купоны", type: "bar", stack: "a", data: ys.map((y) => y.coupons - y.coupon_tax), itemStyle: { color: slot(3), borderColor: css("--surface"), borderWidth: 1 } },
+    { name: "Налог с дивидендов", type: "bar", stack: "a", data: ys.map((y) => y.div_tax), itemStyle: { color: css("--muted-series"), borderColor: css("--surface"), borderWidth: 1, borderRadius: [4, 4, 0, 0] } },
+  ];
+  chart("divChart").setOption(o, true);
+
+  let h = `<thead><tr><th>Год</th><th>Дивиденды до налога</th><th>Налог</th><th>Дивиденды после налога</th><th>Рост к прошлому году</th><th>Купоны</th><th>Доходность на ср. стоимость</th></tr></thead><tbody>`;
+  ys.forEach((y, i) => {
+    const n = y.dividends - y.div_tax;
+    const pn = i ? ys[i - 1].dividends - ys[i - 1].div_tax : null;
+    const g = pn ? n / pn - 1 : null;
+    const ve = y.value_end, vs = i ? ys[i - 1].value_end : null;
+    const avgV = ve && vs ? (ve + vs) / 2 : ve;
+    h += `<tr><td>${y.year}</td><td>${rub(y.dividends)}</td><td>${rub(y.div_tax)}</td><td><b>${rub(n)}</b></td><td class="${cls(g)}">${pct(g)}</td><td>${rub(y.coupons)}</td><td>${avgV ? pct((n + y.coupons) / avgV, 1, false) : "—"}</td></tr>`;
+  });
+  $("#divYearTable").innerHTML = h + "</tbody>";
+
+  // прогноз
+  const f = d.future_dividends.items;
+  const months = {};
+  for (const it of f) { const m = (it.record_date || "").slice(0, 7); months[m] = (months[m] || 0) + it.net; }
+  const mk = Object.keys(months).sort();
+  const fo = baseOpts();
+  fo.legend.show = false;
+  fo.grid.top = 16;
+  fo.tooltip.valueFormatter = rub;
+  fo.xAxis = { type: "category", data: mk.map((m) => m.split("-").reverse().join(".")), ...baseAxis(), splitLine: { show: false } };
+  fo.yAxis = { type: "value", ...baseAxis(), axisLabel: { ...baseAxis().axisLabel, formatter: rubShort } };
+  fo.series = [{ name: "После налога", type: "bar", data: mk.map((m) => months[m]), barMaxWidth: 32, itemStyle: { color: slot(1), borderRadius: [4, 4, 0, 0] } }];
+  chart("futureChart").setOption(fo, true);
+  let fh = `<thead><tr><th>Закрытие реестра</th><th class="l">Бумага</th><th>Дивиденд на акцию</th><th>Акций сейчас</th><th>До налога</th><th>После налога</th></tr></thead><tbody>`;
+  for (const it of f) fh += `<tr><td>${ruDate(it.record_date)}</td><td class="l"><b>${esc(it.ticker)}</b> <span class="name">${esc(it.name)}</span></td><td>${num(it.dps)} ₽</td><td>${num(it.qty, 4)}</td><td>${rub(it.gross)}</td><td>${rub(it.net)}</td></tr>`;
+  fh += `</tbody><tfoot><tr><td colspan="4">Итого</td><td>${rub(d.future_dividends.total_gross)}</td><td>${rub(d.future_dividends.total_net)}</td></tr></tfoot>`;
+  $("#futureTable").innerHTML = f.length ? fh : "<tbody><tr><td>dohod.ru не дал прогнозов по вашим акциям</td></tr></tbody>";
+
+  // по бумагам
+  const t = d.div_by_ticker_year;
+  const yrs = ys.map((y) => y.year);
+  const tickers = Object.keys(t).sort((a, b) => Object.values(t[b]).reduce((x, y) => x + y, 0) - Object.values(t[a]).reduce((x, y) => x + y, 0));
+  let th = `<thead><tr><th>Бумага</th>${yrs.map((y) => `<th>${y}</th>`).join("")}<th>Всего</th></tr></thead><tbody>`;
+  for (const k of tickers) {
+    const tot = Object.values(t[k]).reduce((x, y) => x + y, 0);
+    th += `<tr><td><b>${esc(k)}</b></td>${yrs.map((y) => `<td>${t[k][y] ? rub(t[k][y]) : '<span class="muted">—</span>'}</td>`).join("")}<td><b>${rub(tot)}</b></td></tr>`;
+  }
+  $("#divTickerTable").innerHTML = th + `</tbody><tfoot><tr><td colspan="${yrs.length + 2}"><span class="muted">Суммы до налога, включая купоны облигаций.</span></td></tr></tfoot>`;
+}
+
+// ---------- ПОПОЛНЕНИЯ ----------
+function renderFlows() {
+  const ys = state.data.by_year;
+  const o = baseOpts();
+  o.tooltip.valueFormatter = rub;
+  o.xAxis = { type: "category", data: ys.map((y) => y.year), ...baseAxis(), splitLine: { show: false } };
+  o.yAxis = { type: "value", ...baseAxis(), axisLabel: { ...baseAxis().axisLabel, formatter: rubShort } };
+  o.series = [
+    { name: "Чистые пополнения (пополнения − выводы)", type: "bar", data: ys.map((y) => y.net_invested), barMaxWidth: 40,
+      itemStyle: { color: slot(1), borderRadius: 4 } },
+    { name: "Стоимость на конец года", type: "line", data: ys.map((y) => y.value_end), lineStyle: { width: 2, color: css("--ink") }, itemStyle: { color: css("--ink") }, symbolSize: 8 },
+  ];
+  chart("flowsChart").setOption(o, true);
+  let cum = 0;
+  let h = `<thead><tr><th>Год</th><th>Пополнения</th><th>Выводы</th><th>Чистые пополнения</th><th>Вложено нарастающим итогом</th><th>Стоимость на конец года</th><th>Комиссии</th></tr></thead><tbody>`;
+  for (const y of ys) {
+    cum += y.net_invested;
+    h += `<tr><td>${y.year}</td><td>${rub(y.deposits)}</td><td>${rub(y.withdrawals)}</td><td class="${cls(y.net_invested)}"><b>${signed(y.net_invested)}</b></td><td>${rub(cum)}</td><td>${rub(y.value_end)}</td><td>${rub(y.fees)}</td></tr>`;
+  }
+  $("#flowsTable").innerHTML = h + "</tbody>";
+}
+
+// ---------- общий рендер ----------
+function renderAll() {
+  if (!state.data) return;
+  if (!state.data.periods.find((p) => p.key === state.period)) state.period = "all";
+  enrichPositions();
+  renderAccounts();
+  renderPeriodBar();
+  $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.tab));
+  $$("section[data-panel]").forEach((s) => (s.hidden = s.dataset.panel !== state.tab));
+  const r = { overview: renderOverview, compare: renderCompare, positions: renderPositions, dividends: renderDividends, flows: renderFlows }[state.tab];
+  r();
+  Object.values(charts).forEach((c) => c.resize());
+  save();
+}
+
+// ---------- события ----------
+$("#tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-tab]");
+  if (!b) return;
+  state.tab = b.dataset.tab;
+  renderAll();
+});
+$("#periodBar").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-p]");
+  if (!b) return;
+  state.period = b.dataset.p;
+  renderAll();
+});
+$("#benchChips").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-b]");
+  if (!b) return;
+  const c = b.dataset.b;
+  state.benches.has(c) ? state.benches.delete(c) : state.benches.add(c);
+  renderAll();
+});
+$("#simBench").addEventListener("change", (e) => { state.simBench = e.target.value; renderAll(); });
+$("#annualize").addEventListener("change", (e) => { state.annualize = e.target.checked; renderAll(); });
+$("#showClosed").addEventListener("change", (e) => { state.showClosed = e.target.checked; renderAll(); });
+$("#posTable").addEventListener("click", (e) => {
+  const th = e.target.closest("th[data-k]");
+  if (th) {
+    const k = th.dataset.k;
+    state.sort = { key: k, dir: state.sort.key === k ? -state.sort.dir : (k === "ticker" ? 1 : -1) };
+    renderPositions();
+    return;
+  }
+  const tr = e.target.closest("tr[data-uid]");
+  if (tr) renderDetail(tr.dataset.uid);
+});
+$("#refreshBtn").addEventListener("click", () => load(true));
+$("#accBtn").addEventListener("click", () => ($("#accMenu").hidden = !$("#accMenu").hidden));
+$("#accMenu").addEventListener("click", (e) => {
+  if (e.target.id === "accAll") $$("#accMenu input").forEach((i) => (i.checked = true));
+  if (e.target.id === "accApply") {
+    const ids = $$("#accMenu input:checked").map((i) => i.value);
+    state.accounts = ids.length === state.data.accounts.length ? null : ids;
+    $("#accMenu").hidden = true;
+    state.detail = null;
+    save();
+    load();
+  }
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".acc-picker")) $("#accMenu").hidden = true;
+});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderAll);
+
+load();

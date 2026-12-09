@@ -1,0 +1,23 @@
+# Секреты
+.env
+.env.*
+!.env.example
+.claude/
+
+# Кэш с операциями и портфелем (личные финансовые данные)
+data/
+*.sqlite
+*.sqlite3
+*.db
+
+# Брокерские/налоговые отчёты
+*.xlsx
+*.xls
+*.csv
+*.pdf
+
+# Python / системное
+.venv/
+__pycache__/
+*.pyc
+.DS_Store

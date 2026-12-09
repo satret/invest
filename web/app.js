@@ -591,7 +591,7 @@ function renderFlows() {
 
 // ---------- КАПИТАЛ ----------
 // Цвет следует за источником, а не за его местом в списке.
-const CAP_SLOT = { tinvest: 1, bybit: 2, manual: 3 };
+const CAP_SLOT = { tinvest: 1, bybit: 2, manual: 3, bcs: 4 };
 const CURRENCIES = ["RUB", "USD", "USDT", "EUR", "CNY"];
 
 async function loadCapital(force = false) {
@@ -612,13 +612,17 @@ async function loadCapital(force = false) {
 
 function renderCapital() {
   const c = state.capital;
-  if (!c) { loadCapital(); return; }
+  if (!c) { loadCapital(state.capitalForce); state.capitalForce = false; return; }
   if (c.error) { $("#capKpis").innerHTML = `<div class="error">Ошибка: ${esc(c.error)}</div>`; return; }
   const src = Object.fromEntries(c.sources.map((x) => [x.key, x]));
   const share = (v) => (c.total && v != null ? ` · ${pct(v / c.total, 0, false)} капитала` : "");
   const kpis = [
     ["Капитал всего", rub(c.total), "все площадки вместе, по текущим ценам"],
     ["Т-Инвестиции", rub(src.tinvest.rub), "все счета" + share(src.tinvest.rub)],
+    ["БКС", src.bcs.rub == null ? "—" : rub(src.bcs.rub),
+      src.bcs.configured ? (c.bcs?.accounts
+        ? `${c.bcs.accounts} ${c.bcs.accounts === 1 ? "счёт" : c.bcs.accounts < 5 ? "счёта" : "счетов"} вместе` + (c.bcs.debt_rub ? `, с учётом долга ${rubShort(c.bcs.debt_rub)}` : "")
+        : "последний снимок") + share(src.bcs.rub) : "не подключён — нужен токен API"],
     ["Bybit", src.bybit.rub == null ? "—" : rub(src.bybit.rub),
       src.bybit.configured ? (src.bybit.usd != null ? `$${nf0.format(src.bybit.usd)} по курсу ЦБ ${num(c.fx.USD)} ₽` : "последний снимок") + share(src.bybit.rub)
         : "не подключён — нужен ключ API"],
@@ -639,9 +643,10 @@ function renderCapital() {
     lineStyle: { width: 0 }, areaStyle: { color: slot(CAP_SLOT[key]), opacity: 0.85 }, itemStyle: { color: slot(CAP_SLOT[key]) },
   });
   const own = h.days.map((d, i) => d < h.first_snapshot ? null :
-    (h.tinvest[i] || 0) + (h.bybit[i] || 0) + (h.manual[i] || 0) - (h.credit[i] || 0));
+    (h.tinvest[i] || 0) + (h.bcs[i] || 0) + (h.bybit[i] || 0) + (h.manual[i] || 0) - (h.credit[i] || 0));
   o.series = [
     area("tinvest", "Т-Инвестиции", h.tinvest),
+    area("bcs", "БКС", h.bcs),
     area("bybit", "Bybit", h.bybit),
     area("manual", "Вручную", h.manual),
   ];
@@ -653,6 +658,23 @@ function renderCapital() {
     symbolSize: 8, lineStyle: { width: 2, color: css("--ink") }, itemStyle: { color: css("--ink") } });
   chart("capChart").setOption(o, true);
   $("#capSince").textContent = ruDate(h.first_snapshot);
+
+  // БКС
+  if (!src.bcs.configured) {
+    $("#bcsBox").innerHTML = `<p class="hint">БКС не подключён. В веб-версии <b>lk.bcs.ru</b>: Профиль → «Счета и тарифы» → брокерский счёт → «Токены API» →
+      «Выпустить токен» → <b>«Только для чтения»</b>. Токен показывается один раз. Добавьте в <code>.env</code> строку <code>BCS_REFRESH_TOKEN=…</code>
+      (для нескольких счетов — через запятую) и перезапустите приложение.</p>`;
+  } else if (!c.bcs?.accounts) {
+    $("#bcsBox").innerHTML = `<p class="hint">Не удалось получить портфель — подробности внизу страницы.</p>`;
+  } else {
+    const rows = c.bcs.rows;
+    $("#bcsBox").innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr><th>Бумага</th><th>Тип</th><th>Количество</th><th>Цена</th><th>Стоимость</th><th>Вложено</th><th>Прибыль</th></tr></thead><tbody>` +
+      rows.map((r) => `<tr><td><b>${esc(r.ticker || "")}</b> <span class="muted">${esc(r.name && r.name !== r.ticker ? r.name : "")}</span></td><td>${esc(r.type || "")}</td>
+        <td>${num(r.qty, 4)}</td><td>${r.price == null ? "—" : num(r.price, 4) + " " + esc(r.currency || "")}</td><td>${rub(r.value_rub)}</td>
+        <td>${r.cost_rub ? rub(r.cost_rub) : "—"}</td><td class="${cls(r.pnl_rub)}">${r.cost_rub ? signed(r.pnl_rub) : "—"}</td></tr>`).join("") +
+      `</tbody></table></div><p class="hint">${c.bcs.accounts > 1 ? `${c.bcs.accounts} счетов сложены в один портфель. ` : ""}Стоимость и цена покупки — данные брокера.
+      ${c.bcs.debt_rub ? "Отрицательный остаток рублей — это заём у брокера; он уменьшает итог." : ""}</p>` : `<p class="hint">Позиций нет.</p>`;
+  }
 
   // Bybit
   if (!src.bybit.configured) {
@@ -747,7 +769,12 @@ $("#posTable").addEventListener("click", (e) => {
   const tr = e.target.closest("tr[data-uid]");
   if (tr) renderDetail(tr.dataset.uid);
 });
-$("#refreshBtn").addEventListener("click", () => { state.capital = null; load(true); });
+$("#refreshBtn").addEventListener("click", () => {
+  state.capital = null;
+  // «Капитал» берёт все счета: если в фильтре не все, их тоже надо перечитать
+  state.capitalForce = !!state.data && state.data.accounts.some((a) => !a.selected);
+  load(true);
+});
 $("#manualAdd").addEventListener("click", () => { state.manualDraft.push({ name: "", amount: "", currency: "RUB" }); renderManual(); });
 $("#manualSave").addEventListener("click", saveManual);
 $("#manualBox").addEventListener("input", (e) => {

@@ -9,7 +9,7 @@ import sqlite3
 import threading
 from datetime import date
 
-from . import bybit, market
+from . import bcs, bybit, market
 from .config import DATA_DIR
 
 _lock = threading.Lock()
@@ -20,6 +20,7 @@ _conn.commit()
 CURRENCIES = ("RUB", "USD", "USDT", "EUR", "CNY")
 SOURCES = [  # порядок = цвет на графике
     ("tinvest", "Т-Инвестиции"),
+    ("bcs", "БКС"),
     ("bybit", "Bybit"),
     ("manual", "Вручную"),
 ]
@@ -86,6 +87,19 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict) -
             if by_rub is not None:
                 warnings.append("Bybit: показан последний сохранённый снимок")
 
+    # БКС
+    bc = None
+    bc_rub = None
+    if bcs.configured():
+        bc = bcs.summary_all()
+        warnings += bc["warnings"]
+        if bc["accounts"]:
+            bc_rub = bc["total_rub"]
+        else:
+            bc_rub = _last(hist.get("bcs", {}))
+            if bc_rub is not None:
+                warnings.append("БКС: показан последний сохранённый снимок")
+
     # Вручную
     manual = []
     for it in settings.get("manual", []):
@@ -104,6 +118,8 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict) -
     snap = {"tinvest": tinv, "manual": manual_rub, "credit": credit}
     if by_rub is not None:
         snap["bybit"] = by_rub
+    if bc and bc["accounts"]:
+        snap["bcs"] = bc_rub
     _snapshot(today, snap)
     hist = _history()
 
@@ -113,16 +129,17 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict) -
     tinv_series = dict(zip(tinvest_days, tinvest_value))
     tinv_series[today] = tinv
     history = {"days": days, "tinvest": [tinv_series.get(d) for d in days]}
-    for src in ("bybit", "manual", "credit"):
+    for src in ("bcs", "bybit", "manual", "credit"):
         history[src] = _ffill(hist.get(src, {}), days)
     history["first_snapshot"] = min((min(v) for v in hist.values() if v), default=today)
 
-    total = tinv + (by_rub or 0) + manual_rub
+    total = tinv + (bc_rub or 0) + (by_rub or 0) + manual_rub
     return {
         "today": today,
         "fx": fx,
         "sources": [
             {"key": "tinvest", "name": "Т-Инвестиции", "rub": tinv},
+            {"key": "bcs", "name": "БКС", "rub": bc_rub, "configured": bcs.configured()},
             {"key": "bybit", "name": "Bybit", "rub": by_rub,
              "usd": by["total_usd"] if by else None, "configured": bybit.configured()},
             {"key": "manual", "name": "Вручную", "rub": manual_rub},
@@ -131,6 +148,7 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict) -
         "credit": credit,
         "own": total - credit,
         "bybit": by,
+        "bcs": bc,
         "manual": manual,
         "history": history,
         "warnings": warnings,

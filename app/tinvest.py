@@ -89,7 +89,9 @@ class TInvest:
                 cursor = res.get("nextCursor", "")
             return items
 
-        return db.cached(f"ti:ops:{account_id}", 6 * HOUR, load, force)
+        # Тот же срок, что у портфеля: иначе свежее пополнение попадает в стоимость
+        # раньше, чем во «вложено», и на несколько часов выглядит как прибыль.
+        return db.cached(f"ti:ops:{account_id}", 15 * 60, load, force)
 
     def portfolio(self, account_id: str, force: bool = False) -> dict:
         return db.cached(

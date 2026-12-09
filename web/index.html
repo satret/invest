@@ -92,7 +92,9 @@
   <section data-panel="positions" hidden>
     <div class="card">
       <div class="card-head"><h2>Позиции</h2>
-        <label class="inline"><input type="checkbox" id="showClosed"> показать закрытые</label></div>
+        <div class="checks">
+          <label class="inline" title="Бумаги, которые заблокированы у брокера или по которым нет цены"><input type="checkbox" id="hideDead"> скрыть заблокированные и без цены</label>
+          <label class="inline"><input type="checkbox" id="showClosed"> показать закрытые</label></div></div>
       <p class="hint">Прибыль за всё время = текущая стоимость + продажи + дивиденды и купоны (за вычетом налога) − покупки − комиссии. Нажмите на строку, чтобы увидеть историю дивидендов.</p>
       <div class="table-wrap"><table id="posTable" class="sortable"></table></div>
     </div>

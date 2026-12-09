@@ -15,7 +15,7 @@ const BENCH_ORDER = ["IMOEX", "MCFTR", "MCFTRR", "RGBI", "RGBITR", "SP500_USD", 
 const state = {
   data: null, tab: "overview", period: "all",
   benches: new Set(["IMOEX", "MCFTRR", "SP500TR_RUB", "INFLATION"]),
-  simBench: "MCFTRR", showClosed: false, annualize: false,
+  simBench: "MCFTRR", showClosed: false, hideDead: false, annualize: false,
   sort: { key: "value", dir: -1 }, accounts: null, detail: null,
 };
 try {
@@ -25,6 +25,7 @@ try {
   if (saved.simBench) state.simBench = saved.simBench;
   if (saved.accounts) state.accounts = saved.accounts;
   if (saved.tab) state.tab = saved.tab;
+  if (saved.hideDead) state.hideDead = true;
 } catch (e) { /* без сохранённых настроек */ }
 // Параметры в адресе важнее сохранённых: ?accounts=id1,id2&tab=compare&period=1y
 {
@@ -39,7 +40,7 @@ function save() {
   try {
     localStorage.setItem("invest-ui", JSON.stringify({
       benches: [...state.benches], period: state.period, simBench: state.simBench,
-      accounts: state.accounts, tab: state.tab,
+      accounts: state.accounts, tab: state.tab, hideDead: state.hideDead,
     }));
   } catch (e) { /* игнорируем */ }
 }
@@ -409,7 +410,7 @@ function renderCompare() {
 
 // ---------- ПОЗИЦИИ ----------
 const POS_COLS = [
-  ["ticker", "Бумага", (p) => `<b>${esc(p.ticker)}</b>${p.blocked ? '<span class="tag">блок</span>' : ""}<br><span class="name" title="${esc(p.name)}">${esc(p.name)}</span>`, "l"],
+  ["ticker", "Бумага", (p) => `<div class="pos-name">${logoBadge(p)}<div><b>${esc(p.ticker)}</b>${p.blocked ? '<span class="tag">блок</span>' : ""}<br><span class="name" title="${esc(p.name)}">${esc(p.name)}</span></div></div>`, "l"],
   ["qty", "Кол-во", (p) => num(p.qty, 4)],
   ["avg_price", "Ср. цена покупки", (p) => (p.avg_price ? num(p.avg_price) + (p.currency !== "rub" ? " " + p.currency.toUpperCase() : "") : "—")],
   ["price", "Цена", (p) => (p.price ? num(p.price) + (p.currency !== "rub" ? " " + p.currency.toUpperCase() : "") : "—")],
@@ -427,6 +428,17 @@ const POS_COLS = [
   ["first", "Первая покупка", (p) => ruDate(p.first)],
 ];
 
+// Значок бумаги: первая буква тикера на фирменном цвете компании (цвета — из ответа T-Invest API).
+// Картинки-логотипы не используем: это чужие товарные знаки, а приложение планируется платным.
+const hexColor = (c) => (/^#[0-9a-f]{3,8}$/i.test(c || "") ? c : null);
+function logoBadge(p) {
+  const bg = hexColor(p.logo_bg), fg = hexColor(p.logo_fg);
+  const style = bg ? ` style="background:${bg};color:${fg || "#fff"}"` : "";
+  return `<span class="logo"${style}>${esc((p.ticker || "?")[0])}</span>`;
+}
+// Заблокированные бумаги и бумаги без цены (например, делистинг) — их можно скрыть
+const isDead = (p) => p.open && (p.blocked || !p.price);
+
 function enrichPositions() {
   const today = state.data.series.days.at(-1);
   for (const p of state.data.positions) {
@@ -438,7 +450,7 @@ function enrichPositions() {
 }
 
 function renderPositions() {
-  const rows = state.data.positions.filter((p) => state.showClosed || p.open);
+  const rows = state.data.positions.filter((p) => (state.showClosed || p.open) && !(state.hideDead && isDead(p)));
   const { key, dir } = state.sort;
   rows.sort((a, b) => {
     const x = a[key], y = b[key];
@@ -951,6 +963,8 @@ $("#benchChips").addEventListener("click", (e) => {
 $("#simBench").addEventListener("change", (e) => { state.simBench = e.target.value; renderAll(); });
 $("#annualize").addEventListener("change", (e) => { state.annualize = e.target.checked; renderAll(); });
 $("#showClosed").addEventListener("change", (e) => { state.showClosed = e.target.checked; renderAll(); });
+$("#hideDead").checked = state.hideDead;
+$("#hideDead").addEventListener("change", (e) => { state.hideDead = e.target.checked; save(); renderAll(); });
 $("#posTable").addEventListener("click", (e) => {
   const th = e.target.closest("th[data-k]");
   if (th) {

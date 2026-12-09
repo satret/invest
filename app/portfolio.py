@@ -72,6 +72,7 @@ class Instrument:
     lot: int = 1
     figi: str = ""
     class_code: str = ""
+    brand: dict | None = None  # фирменные цвета из T-Invest API: logoBaseColor, textColor
 
 
 @dataclass
@@ -202,6 +203,7 @@ class Model:
                 lot=int(info.get("lot") or 1),
                 figi=info.get("figi", ""),
                 class_code=info.get("classCode", ""),
+                brand=info.get("brand"),
             )
             new_iuid[k] = self.instr_uid.get(rep, rep)
         self.instr_uid.update(new_iuid)
@@ -558,7 +560,8 @@ class Model:
             if ins is None:
                 info = self.ti.instrument(self.instr_uid.get(uid, uid)) or {}
                 ins = Instrument(uid, info.get("ticker") or (c or {}).get("ticker", "?"), info.get("name", ""),
-                                 (c or {}).get("itype", ""), (info.get("currency") or "rub").lower())
+                                 (c or {}).get("itype", ""), (info.get("currency") or "rub").lower(),
+                                 brand=info.get("brand"))
             p = st.get(uid, PosStats())
             qty = c["qty"] if c else 0.0
             value = self._cur_value(uid)
@@ -582,6 +585,8 @@ class Model:
                 "coupons": p.coupons, "fees": p.fees, "bought": p.bought, "sold": p.sold,
                 "total_pnl": total, "xirr": irr, "first": p.first, "open": qty > 0,
                 "blocked": bool(c and c["blocked"]),
+                "logo_bg": (ins.brand or {}).get("logoBaseColor"),
+                "logo_fg": (ins.brand or {}).get("textColor"),
                 "accounts": (c or {}).get("accounts", {}),
                 "recon_qty": p.qty,
             })

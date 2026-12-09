@@ -78,9 +78,16 @@ def build(tinvest_days: list[str], tinvest_value: list[float], settings: dict) -
     by_rub = None
     if bybit.configured():
         try:
-            by = bybit.Bybit().balances()
+            client = bybit.Bybit()
+            by = client.balances()
             warnings += [f"Bybit: {w}" for w in by["warnings"]]
             by_rub = by["total_usd"] * fx["USD"]
+            try:
+                h = bybit.BybitHistory(client)
+                by["history"] = bybit.summary(h.flows(), by["total_usd"], market.cbr_fx("usd"), value_rub=by_rub)
+                warnings += [f"Bybit: {w}" for w in h.warnings]
+            except Exception as e:  # noqa: BLE001
+                warnings.append(f"Bybit: история пополнений не загружена: {e}")
         except Exception as e:  # noqa: BLE001
             warnings.append(f"Bybit недоступен: {e}")
             by_rub = _last(hist.get("bybit", {}))

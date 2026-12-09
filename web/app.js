@@ -625,6 +625,7 @@ function renderCapital() {
         : "последний снимок") + share(src.bcs.rub) : "не подключён — нужен токен API"],
     ["Bybit", src.bybit.rub == null ? "—" : rub(src.bybit.rub),
       src.bybit.configured ? (src.bybit.usd != null ? `$${nf0.format(src.bybit.usd)} по курсу ЦБ ${num(c.fx.USD)} ₽` : "последний снимок") + share(src.bybit.rub)
+        + (c.bybit?.history ? ` · результат <span class="${cls(c.bybit.history.profit_rub)}">${signed(c.bybit.history.profit_rub, rubShort)}</span>` : "")
         : "не подключён — нужен ключ API"],
     ["Вручную", rub(src.manual.rub), `${c.manual.length} ${c.manual.length === 1 ? "позиция" : "позиций"}` + share(src.manual.rub)],
   ];
@@ -701,6 +702,7 @@ function renderCapital() {
       `</tbody></table></div><p class="hint">${c.bybit.dust?.count ? `Ещё ${c.bybit.dust.count} монет дешевле цента скрыто. ` : ""}Цены — спот Bybit к USDT, USDT считается за доллар по курсу ЦБ.</p>` : `<p class="hint">Балансов нет.</p>`;
   }
 
+  renderBybitFlows(c);
   renderManual();
   const w = $("#capWarn");
   w.hidden = !c.warnings.length;
@@ -726,6 +728,34 @@ async function saveManual() {
   $("#manualSaved").textContent = "сохранено";
   setTimeout(() => ($("#manualSaved").textContent = ""), 1500);
   loadCapital();
+}
+
+const FLOW_KIND = { p2p_buy: "Покупка P2P", p2p_sell: "Продажа P2P", deposit: "Зачисление", withdraw: "Вывод" };
+
+function renderBybitFlows(c) {
+  const h = c.bybit?.history;
+  $("#bybitFlowsCard").hidden = !h;
+  if (!h) return;
+  const usd = (x) => (x == null ? "—" : (x < 0 ? "−$" : "$") + nf0.format(Math.abs(x)));
+  const stats = [
+    ["Внесено", rub(h.rub_in), `${usd(h.usd_in)} · из них P2P за рубли ${rubShort(h.p2p_rub)}`],
+    ["Выведено", rub(h.rub_out), usd(h.usd_out)],
+    ["Чистые вложения", rub(h.rub_net), usd(h.usd_net)],
+    ["Сейчас на Bybit", rub(h.value_rub), usd(c.bybit.total_usd)],
+    ["Результат", `<span class="${cls(h.profit_rub)}">${signed(h.profit_rub)}</span>`,
+      `<span class="${cls(h.profit_usd)}">${h.profit_usd > 0 ? "+" : ""}${usd(h.profit_usd)}</span>`],
+  ];
+  const rows = [...h.flows].reverse();
+  $("#bybitFlows").innerHTML =
+    `<div class="credit-stats">${stats.map(([l, v, sub]) => `<div><div class="muted">${l}</div><b>${v}</b><div class="muted">${sub}</div></div>`).join("")}</div>
+    <p class="hint">Результат = сейчас на Bybit − (внесено − выведено). P2P — в рублях, которые вы заплатили; зачисления и выводы криптовалюты —
+    по цене монеты в день операции и курсу ЦБ. В результат входит всё: торговля, Earn, рост монет и курса доллара. История — с ${ruDate(h.first)}.</p>
+    <details><summary>Все операции (${rows.length})</summary><div class="table-wrap"><table>
+      <thead><tr><th>Дата</th><th>Операция</th><th>Монета</th><th>Количество</th><th>$</th><th>₽</th><th>Подробности</th></tr></thead><tbody>` +
+    rows.map((f) => `<tr><td>${ruDate(f.date)}</td><td>${FLOW_KIND[f.kind] || f.kind}</td><td><b>${esc(f.coin)}</b></td>
+      <td class="${cls(f.qty)}">${num(f.qty, 6)}</td><td>${f.usd == null ? "—" : nf2.format(f.usd)}</td>
+      <td class="${cls(f.rub)}">${f.rub == null ? "—" : signed(f.rub)}</td><td class="muted">${esc(f.note || "")}</td></tr>`).join("") +
+    `</tbody></table></div></details>`;
 }
 
 // ---------- общий рендер ----------

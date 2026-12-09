@@ -137,3 +137,9 @@ tr.cell-sel td:first-child { font-weight: 600; }
 .manual-row button { padding: 0; }
 .warn { color: var(--ink-2); font-size: 12.5px; margin: 4px 0 14px; }
 .kpi.own { border-color: var(--accent); }
+.manual-fund { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+.manual-fund-grid { display: grid; grid-template-columns: 1.4fr .8fr .8fr 1fr 1fr 1fr 32px; gap: 8px; align-items: end; }
+.manual-fund-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; min-width: 0; }
+.manual-fund input { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); min-width: 0; }
+.manual-fund .hint { margin: 8px 0 0; }
+@media (max-width: 800px) { .manual-fund-grid { grid-template-columns: 1fr 1fr 1fr; } }

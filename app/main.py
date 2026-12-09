@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import traceback
@@ -176,17 +177,30 @@ def save_settings(body: dict = Body(...)):
     manual = body.get("manual")
     if isinstance(manual, list):
         items = []
+
+        def number(it: dict, key: str, name: str) -> float:
+            try:
+                return float(str(it.get(key) or 0).replace(",", ".").replace(" ", ""))
+            except (TypeError, ValueError) as e:
+                raise HTTPException(400, f"«{name}»: поле {key} должно быть числом") from e
+
         for it in manual:
-            name = str((it or {}).get("name") or "").strip()[:60]
-            cur = str((it or {}).get("currency") or "RUB").upper()
+            it = it or {}
+            name = str(it.get("name") or "").strip()[:60]
+            if not name:
+                continue
+            if it.get("kind") == "fund":  # бумага Мосбиржи: цена подтягивается сама
+                ticker = re.sub(r"[^A-Za-z0-9]", "", str(it.get("ticker") or "")).upper()[:12]
+                if not ticker:
+                    raise HTTPException(400, f"«{name}»: укажите тикер")
+                items.append({"name": name, "kind": "fund", "ticker": ticker, "qty": number(it, "qty", name),
+                              "cost": number(it, "cost", name), "cash": number(it, "cash", name),
+                              "since": str(it.get("since") or "")[:10]})
+                continue
+            cur = str(it.get("currency") or "RUB").upper()
             if cur not in capital.CURRENCIES:
                 raise HTTPException(400, f"Валюта {cur} не поддерживается")
-            try:
-                amount = float((it or {}).get("amount") or 0)
-            except (TypeError, ValueError) as e:
-                raise HTTPException(400, f"Сумма для «{name}» должна быть числом") from e
-            if name:
-                items.append({"name": name, "amount": amount, "currency": cur})
+            items.append({"name": name, "kind": "amount", "amount": number(it, "amount", name), "currency": cur})
         s["manual"] = items
     SETTINGS_PATH.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
     return s
@@ -196,7 +210,7 @@ def save_settings(body: dict = Body(...)):
 def capital_report(force: bool = False):
     data = report(accounts="", force=force, demo=False)  # все счета Т-Инвестиций
     try:
-        return _clean(capital.build(data["series"]["days"], data["series"]["value"], load_settings()))
+        return _clean(capital.build(data["series"]["days"], data["series"]["value"], load_settings(), data))
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         raise HTTPException(500, f"{type(e).__name__}: {e}") from e

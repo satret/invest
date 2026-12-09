@@ -130,18 +130,22 @@
     <div id="capLoading" class="loading" hidden>Собираю балансы со всех площадок…</div>
     <div class="kpis" id="capKpis"></div>
     <div class="card"><h2>Капитал по дням</h2>
-      <p class="hint">Все счета Т-Инвестиций — с первого дня по операциям. БКС, Bybit, суммы «вручную» и кредит — по снимкам: приложение сохраняет их в каждый день, когда вы его открываете, начиная с <span id="capSince"></span>.</p>
+      <p class="hint">Все счета Т-Инвестиций — с первого дня по операциям. БКС, Bybit, позиции «вручную» и кредит — по снимкам: приложение сохраняет их в каждый день, когда вы его открываете, начиная с <span id="capSince"></span>.</p>
       <div class="chart" id="capChart"></div></div>
+    <div class="card" id="mmCard" hidden><h2>Фонды денежного рынка: доход на год вперёд</h2>
+      <div class="chips" id="mmChips"></div>
+      <div id="mmBox"></div></div>
     <div class="card"><h2>БКС</h2><div id="bcsBox"></div></div>
-    <div class="grid2">
-      <div class="card"><h2>Bybit</h2><div id="bybitBox"></div></div>
-      <div class="card"><h2>Вручную</h2>
-        <p class="hint">Всё, что не подключено по API: кошелёк Steam, счёт в Альфе, наличные. Суммы в валюте пересчитываются по курсу ЦБ.</p>
-        <div id="manualBox"></div>
-        <div class="credit-row"><button class="btn" id="manualAdd">+ Добавить</button><button class="btn primary" id="manualSave">Сохранить</button><span class="muted" id="manualSaved"></span></div>
-      </div>
+    <div class="card"><h2>Вручную</h2>
+      <p class="hint">Всё, что не подключено по API. «Фонд или бумага» — тикер с Мосбиржи: цена подтягивается сама, вы указываете только количество,
+        сколько вложили и деньги на счёте (минус — долг брокеру). «Сумма» — кошелёк Steam, наличные; валюта пересчитывается по курсу ЦБ.</p>
+      <div id="manualBox"></div>
+      <div class="credit-row"><button class="btn" id="manualAdd">+ Сумма</button><button class="btn" id="manualAddFund">+ Фонд или бумага</button>
+        <button class="btn primary" id="manualSave">Сохранить</button><span class="muted" id="manualSaved"></span></div>
     </div>
-    <div class="card" id="bybitFlowsCard" hidden><h2>Bybit: пополнения и выводы</h2><div id="bybitFlows"></div></div>
+    <div class="card"><h2>Bybit</h2><div id="bybitBox"></div></div>
+    <div class="card" id="bybitFlowsCard" hidden><h2>Bybit: пополнения и выводы</h2><div id="bybitFlows"></div>
+      <div class="chart" id="bybitChart"></div><div id="bybitOps"></div></div>
     <div class="warn" id="capWarn" hidden></div>
   </section>
 </main>

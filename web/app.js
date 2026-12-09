@@ -704,19 +704,67 @@ function renderCapital() {
 
   renderBybitFlows(c);
   renderManual();
+  renderMoneyMarket(c);
   const w = $("#capWarn");
   w.hidden = !c.warnings.length;
   w.innerHTML = c.warnings.map(esc).join("<br>");
 }
 
+function renderMoneyMarket(c) {
+  const mm = c.money_market;
+  $("#mmCard").hidden = !mm || !mm.rows.length;
+  if (!mm || !mm.rows.length) return;
+  const accs = mm.accounts.map((a) => a.account);
+  if (!accs.includes(state.mmAccount)) state.mmAccount = "";
+  $("#mmChips").innerHTML = [["", "Все счета"], ...accs.map((a) => [a, a])]
+    .map(([k, label]) => `<button data-mm="${esc(k)}" class="${k === state.mmAccount ? "on" : ""}">${esc(label)}</button>`).join("");
+  const rows = mm.rows.filter((r) => !state.mmAccount || r.account === state.mmAccount);
+  const value = rows.reduce((s, r) => s + r.value, 0);
+  const income = rows.reduce((s, r) => s + (r.income || 0), 0);
+  const tax = Math.max(0, income) * mm.tax_rate;
+  const stats = [
+    ["В фондах сейчас", rub(value), `${rows.length} ${rows.length === 1 ? "позиция" : "позиции"}`],
+    ["Доход за 12 месяцев", `<span class="pos">+${rub(income)}</span>`, value ? `≈ ${pct(income / value, 1, false)} годовых` : ""],
+    ["В месяц", `+${rub(income / 12)}`, `в день ≈ ${rub(income / 365)}`],
+    ["После НДФЛ 13 %", `+${rub(income - tax)}`, "налог — при продаже, если нет льгот"],
+    ["Через год будет", rub(value + income), "если ставка не изменится"],
+  ];
+  $("#mmBox").innerHTML =
+    `<div class="credit-stats">${stats.map(([l, v, sub]) => `<div><div class="muted">${l}</div><b>${v}</b><div class="muted">${sub}</div></div>`).join("")}</div>
+    <div class="table-wrap"><table><thead><tr><th>Счёт</th><th>Фонд</th><th>Количество</th><th>Стоимость</th><th>Доходность</th><th>Доход за год</th><th>В месяц</th></tr></thead><tbody>` +
+    rows.map((r) => `<tr><td>${esc(r.account)}</td><td><b>${esc(r.ticker)}</b> <span class="muted">${esc(r.name || "")}</span></td><td>${num(r.qty, 2)}</td>
+      <td>${rub(r.value)}</td><td>${r.yield == null ? "—" : pct(r.yield, 1, false)}</td>
+      <td class="pos">${r.income == null ? "—" : "+" + rub(r.income)}</td><td>${r.income == null ? "—" : "+" + rub(r.income / 12)}</td></tr>`).join("") +
+    `</tbody></table></div>
+    <p class="hint">Фонды денежного рынка растут почти ровно вслед за ставкой однодневных денег (RUSFAR ≈ ключевая ставка), поэтому прогноз —
+    рост цены фонда за последние 30 дней, пересчитанный на год. Если ЦБ снизит ставку, доход будет меньше. Отрицательные остатки на счетах
+    (долг брокеру) в прогноз не входят.</p>`;
+}
+
+const FUND_FIELDS = ["name", "ticker", "qty", "cost", "cash", "since"];
+
 function renderManual() {
-  const items = state.manualDraft || (state.manualDraft = state.capital.manual.map(({ name, amount, currency }) => ({ name, amount, currency })));
-  $("#manualBox").innerHTML = items.length ? items.map((it, i) => `<div class="manual-row" data-i="${i}">
+  const items = state.manualDraft || (state.manualDraft = state.capital.manual.map((m) =>
+    m.kind === "fund" ? Object.fromEntries(["kind", ...FUND_FIELDS].map((k) => [k, m[k]]))
+      : { kind: "amount", name: m.name, amount: m.amount, currency: m.currency }));
+  const live = Object.fromEntries(state.capital.manual.map((m) => [m.name, m]));
+  $("#manualBox").innerHTML = items.length ? items.map((it, i) => {
+    if (it.kind !== "fund") return `<div class="manual-row" data-i="${i}">
       <input data-f="name" placeholder="Название, например Steam" value="${esc(it.name)}">
       <input data-f="amount" type="number" step="any" inputmode="decimal" placeholder="Сумма" value="${it.amount ?? ""}">
       <select data-f="currency">${CURRENCIES.map((cur) => `<option ${cur === it.currency ? "selected" : ""}>${cur}</option>`).join("")}</select>
-      <button class="btn" data-del="${i}" title="Удалить">×</button></div>`).join("")
-    : `<p class="hint">Пока пусто.</p>`;
+      <button class="btn" data-del="${i}" title="Удалить">×</button></div>`;
+    const m = live[it.name];
+    const info = m && m.kind === "fund" && m.price != null
+      ? `${esc(m.fund_name)} · цена ${num(m.price, 4)} ₽ · бумаги ${rub(m.market_value)} · прибыль <span class="${cls(m.profit)}">${signed(m.profit)}</span>`
+        + (m.cost ? ` (${pct(m.profit / m.cost)})` : "") + ` · итого с деньгами <b>${rub(m.rub)}</b>`
+      : "цена появится после сохранения";
+    const f = (k, ph, type = "number", w = "") => `<label><span class="muted">${ph}</span><input data-f="${k}" ${type === "number" ? 'type="number" step="any" inputmode="decimal"' : `type="${type}"`} ${w} value="${esc(it[k] ?? "")}"></label>`;
+    return `<div class="manual-fund" data-i="${i}">
+      <div class="manual-fund-grid">${f("name", "Название", "text")}${f("ticker", "Тикер", "text")}${f("qty", "Количество")}${f("cost", "Вложено, ₽")}${f("cash", "Деньги на счёте, ₽")}${f("since", "Куплено", "date")}
+      <button class="btn" data-del="${i}" title="Удалить">×</button></div>
+      <div class="hint">${info}</div></div>`;
+  }).join("") : `<p class="hint">Пока пусто.</p>`;
 }
 
 async function saveManual() {
@@ -749,7 +797,34 @@ function renderBybitFlows(c) {
   $("#bybitFlows").innerHTML =
     `<div class="credit-stats">${stats.map(([l, v, sub]) => `<div><div class="muted">${l}</div><b>${v}</b><div class="muted">${sub}</div></div>`).join("")}</div>
     <p class="hint">Результат = сейчас на Bybit − (внесено − выведено). P2P — в рублях, которые вы заплатили; зачисления и выводы криптовалюты —
-    по цене монеты в день операции и курсу ЦБ. В результат входит всё: торговля, Earn, рост монет и курса доллара. История — с ${ruDate(h.first)}.</p>
+    по цене монеты в день операции и курсу ЦБ. В результат входит всё: торговля, Earn, рост монет и курса доллара. История — с ${ruDate(h.first)}.</p>`;
+
+  // чистые вложения нарастающим итогом и стоимость по снимкам: разница между линиями — результат
+  const cum = [];
+  let acc = 0;
+  for (const f of h.flows) {
+    if (f.rub == null) continue;
+    acc += f.rub;
+    if (cum.length && cum[cum.length - 1][0] === f.date) cum[cum.length - 1][1] = acc;
+    else cum.push([f.date, acc]);
+  }
+  cum.push([c.today, acc]);
+  const snaps = c.history.days.map((d, i) => [d, c.history.bybit[i]]).filter(([d, v]) => v != null && d >= c.history.first_snapshot);
+  const o = baseOpts();
+  o.tooltip.valueFormatter = (v) => (v == null ? "—" : rub(v));
+  o.xAxis = { type: "time", ...baseAxis(), splitLine: { show: false } };
+  o.yAxis = { type: "value", ...baseAxis(), axisLabel: { ...baseAxis().axisLabel, formatter: rubShort } };
+  o.series = [
+    { name: "Чистые вложения", type: "line", step: "end", data: cum, symbol: "none", lineStyle: { width: 2, color: css("--ink-2") }, itemStyle: { color: css("--ink-2") } },
+    { name: "Стоимость на Bybit", type: "line", data: snaps.length ? snaps : [[c.today, h.value_rub]], symbolSize: 9,
+      lineStyle: { width: 2, color: slot(CAP_SLOT.bybit) }, itemStyle: { color: slot(CAP_SLOT.bybit), borderColor: css("--surface"), borderWidth: 2 },
+      showSymbol: true, showAllSymbol: snaps.length <= 7 },
+  ];
+  chart("bybitChart").setOption(o, true);
+
+  $("#bybitOps").innerHTML =
+    `<p class="hint">Серая ступенька — сколько своих денег было на Bybit (внесено − выведено), цветная — стоимость по ежедневным снимкам.
+    Ниже нуля ступенька уходит, когда выведено больше, чем внесено. Стоимость в прошлом Bybit не отдаёт, поэтому она копится с ${ruDate(c.history.first_snapshot)}.</p>
     <details><summary>Все операции (${rows.length})</summary><div class="table-wrap"><table>
       <thead><tr><th>Дата</th><th>Операция</th><th>Монета</th><th>Количество</th><th>$</th><th>₽</th><th>Подробности</th></tr></thead><tbody>` +
     rows.map((f) => `<tr><td>${ruDate(f.date)}</td><td>${FLOW_KIND[f.kind] || f.kind}</td><td><b>${esc(f.coin)}</b></td>
@@ -817,13 +892,21 @@ $("#refreshBtn").addEventListener("click", () => {
   state.capitalForce = !!state.data && state.data.accounts.some((a) => !a.selected);
   load(true);
 });
-$("#manualAdd").addEventListener("click", () => { state.manualDraft.push({ name: "", amount: "", currency: "RUB" }); renderManual(); });
+$("#manualAdd").addEventListener("click", () => { state.manualDraft.push({ kind: "amount", name: "", amount: "", currency: "RUB" }); renderManual(); });
+$("#manualAddFund").addEventListener("click", () => { state.manualDraft.push({ kind: "fund", name: "", ticker: "", qty: "", cost: "", cash: "", since: "" }); renderManual(); });
 $("#manualSave").addEventListener("click", saveManual);
+$("#mmChips").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-mm]");
+  if (!b) return;
+  state.mmAccount = b.dataset.mm;
+  renderMoneyMarket(state.capital);
+});
 $("#manualBox").addEventListener("input", (e) => {
-  const row = e.target.closest(".manual-row");
+  const row = e.target.closest(".manual-row, .manual-fund");
   if (!row || !e.target.dataset.f) return;
   const it = state.manualDraft[+row.dataset.i];
-  it[e.target.dataset.f] = e.target.dataset.f === "amount" ? parseFloat(String(e.target.value).replace(",", ".")) || 0 : e.target.value;
+  const numeric = ["amount", "qty", "cost", "cash"].includes(e.target.dataset.f);
+  it[e.target.dataset.f] = numeric ? parseFloat(String(e.target.value).replace(",", ".")) || 0 : e.target.value;
 });
 $("#manualBox").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-del]");

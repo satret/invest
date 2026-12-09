@@ -64,6 +64,68 @@ def moex_index(secid: str) -> Series:
     return _incremental(f"mkt:moex:{secid}", fetch)
 
 
+def moex_quote(ticker: str) -> dict:
+    """Текущая цена бумаги или фонда на Мосбирже (кэш 10 минут)."""
+    ticker = ticker.upper().rstrip("@")
+
+    def load():
+        with http_client() as c:
+            r = get(c, f"https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities/{ticker}.json",
+                    params={"iss.only": "marketdata,securities", "iss.meta": "off",
+                            "marketdata.columns": "LAST,MARKETPRICE,LCURRENTPRICE",
+                            "securities.columns": "SECNAME,PREVPRICE"})
+            r.raise_for_status()
+            j = r.json()
+        md = (j["marketdata"]["data"] or [[None] * 3])[0]
+        sec = (j["securities"]["data"] or [[None, None]])[0]
+        price = next((float(x) for x in (*md, sec[1]) if x), None)
+        if price is None:
+            raise ValueError(f"Мосбиржа не знает тикер {ticker} на TQBR")
+        return {"ticker": ticker, "price": price, "name": sec[0] or ticker}
+
+    return db.cached(f"mkt:quote:{ticker}", 600, load)
+
+
+def moex_history(ticker: str) -> Series:
+    """Дневные цены закрытия бумаги на TQBR за последние ~400 дней."""
+    ticker = ticker.upper().rstrip("@")
+
+    def fetch(since: date) -> Series:
+        since = max(since, date.today() - timedelta(days=400))
+        out: Series = {}
+        start = 0
+        with http_client() as c:
+            while True:
+                r = get(c, f"https://iss.moex.com/iss/history/engines/stock/markets/shares/boards/TQBR/securities/{ticker}.json",
+                        params={"from": since.isoformat(), "start": start, "iss.meta": "off",
+                                "history.columns": "TRADEDATE,LEGALCLOSEPRICE,CLOSE"})
+                r.raise_for_status()
+                rows = r.json()["history"]["data"]
+                for d, legal, close in rows:
+                    if legal or close:
+                        out[d] = float(legal or close)
+                if len(rows) < 100:
+                    break
+                start += len(rows)
+        return out
+
+    return _incremental(f"mkt:moexsec:{ticker}", fetch)
+
+
+def trailing_yield(ticker: str, days: int = 30) -> dict | None:
+    """Доходность фонда за последние `days` дней в пересчёте на год (по ценам закрытия)."""
+    s = moex_history(ticker)
+    if len(s) < 2:
+        return None
+    d1 = max(s)
+    target = (date.fromisoformat(d1) - timedelta(days=days)).isoformat()
+    d0 = max((d for d in s if d <= target), default=min(s))
+    span = (date.fromisoformat(d1) - date.fromisoformat(d0)).days
+    if span < 7:
+        return None
+    return {"yield": (s[d1] / s[d0]) ** (365 / span) - 1, "from": d0, "to": d1}
+
+
 # --- Yahoo (S&P 500) ------------------------------------------------------------
 def yahoo(symbol: str) -> Series:
     def fetch(since: date) -> Series:

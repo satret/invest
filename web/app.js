@@ -638,25 +638,37 @@ function renderCapital() {
   o.tooltip.valueFormatter = (v) => (v == null ? "—" : rub(v));
   o.xAxis = { type: "category", data: h.days, ...baseAxis(), splitLine: { show: false }, axisLabel: { ...baseAxis().axisLabel, formatter: (d) => d.slice(0, 7) } };
   o.yAxis = { type: "value", ...baseAxis(), axisLabel: { ...baseAxis().axisLabel, formatter: rubShort } };
+  // У источников со снимками история только начинается: пока точек мало, рисуем их точками,
+  // иначе ряд из одной точки на графике не виден.
+  const few = (data) => data.filter((x) => x != null).length <= 7;
+  const dots = (data, color) => few(data)
+    ? { symbol: "circle", symbolSize: 9, showSymbol: true, showAllSymbol: true, itemStyle: { color, borderColor: css("--surface"), borderWidth: 2 } }
+    : { symbol: "none", itemStyle: { color } };
+  const SRC = [["tinvest", "Т-Инвестиции"], ["bcs", "БКС"], ["bybit", "Bybit"], ["manual", "Вручную"]];
   const area = (key, name, data) => ({
-    name, type: "line", stack: "cap", data, symbol: "none", connectNulls: false,
-    lineStyle: { width: 0 }, areaStyle: { color: slot(CAP_SLOT[key]), opacity: 0.85 }, itemStyle: { color: slot(CAP_SLOT[key]) },
+    name, type: "line", stack: "cap", data, connectNulls: false,
+    lineStyle: { width: 0 }, areaStyle: { color: slot(CAP_SLOT[key]), opacity: 0.85 }, ...dots(data, slot(CAP_SLOT[key])),
   });
-  const own = h.days.map((d, i) => d < h.first_snapshot ? null :
-    (h.tinvest[i] || 0) + (h.bcs[i] || 0) + (h.bybit[i] || 0) + (h.manual[i] || 0) - (h.credit[i] || 0));
-  o.series = [
-    area("tinvest", "Т-Инвестиции", h.tinvest),
-    area("bcs", "БКС", h.bcs),
-    area("bybit", "Bybit", h.bybit),
-    area("manual", "Вручную", h.manual),
-  ];
+  // итог считается по видимым источникам: скрыли Т-Инвестиции в легенде — линия и масштаб пересчитаются
+  const ownData = (sel) => h.days.map((d, i) => d < h.first_snapshot ? null :
+    SRC.reduce((s, [k, n]) => s + (sel[n] === false ? 0 : h[k][i] || 0), 0) - (sel["Кредит"] === false ? 0 : h.credit[i] || 0));
+  const own = ownData({});
+  o.series = SRC.map(([k, n]) => area(k, n, h[k]));
   if (h.credit.some((x) => x)) {
-    o.series.push({ name: "Кредит", type: "line", data: h.credit.map((x) => (x ? -x : null)), symbol: "none",
-      lineStyle: { width: 0 }, areaStyle: { color: css("--ink-2"), opacity: 0.35 }, itemStyle: { color: css("--ink-2") } });
+    o.series.push({ name: "Кредит", type: "line", data: h.credit.map((x) => (x ? -x : null)),
+      lineStyle: { width: 0 }, areaStyle: { color: css("--ink-2"), opacity: 0.35 }, ...dots(h.credit, css("--ink-2")) });
   }
-  o.series.push({ name: "Собственный капитал", type: "line", data: own, symbol: own.filter((x) => x != null).length < 3 ? "circle" : "none",
-    symbolSize: 8, lineStyle: { width: 2, color: css("--ink") }, itemStyle: { color: css("--ink") } });
-  chart("capChart").setOption(o, true);
+  o.series.push({ name: "Собственный капитал", type: "line", data: own, symbolSize: 9,
+    lineStyle: { width: 2, color: css("--ink") }, ...dots(own, css("--ink")) });
+  o.grid.top = 60;  // легенда из 5–6 пунктов на узком экране переносится на вторую строку
+  const cap = chart("capChart");
+  cap.setOption(o, true);
+  cap.off("legendselectchanged");
+  cap.on("legendselectchanged", (e) => {
+    // без Т-Инвестиций приближаем период, где есть снимки остальных площадок
+    const from = e.selected["Т-Инвестиции"] === false ? Math.max(0, h.days.indexOf(h.first_snapshot) - 14) : 0;
+    cap.setOption({ xAxis: { min: from }, series: [{ name: "Собственный капитал", data: ownData(e.selected) }] });
+  });
   $("#capSince").textContent = ruDate(h.first_snapshot);
 
   // БКС

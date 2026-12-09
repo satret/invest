@@ -1,17 +1,18 @@
 """Локальный веб-сервер: API + статика."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 import traceback
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import market
+from . import capital, market
 from .demo import DemoTInvest
-from .config import WEB_DIR
+from .config import DATA_DIR, WEB_DIR
 from .metrics import PERIODS, period_table, xirr
 from .portfolio import TYPE_NAMES, Model
 from .tinvest import TInvest, TInvestError
@@ -79,6 +80,7 @@ def build_report(account_ids: list[str] | None, force: bool, demo: bool = False)
              "opened": (a.get("openedDate") or "")[:10], "selected": any(x["id"] == a["id"] for x in m.accounts)}
             for a in m.all_accounts
         ],
+        "account_stats": m.account_stats(),
         "warnings": m.warnings,
         "reconciliation": m.reconciliation(positions),
         "summary": {
@@ -127,6 +129,77 @@ def report(accounts: str = Query("", description="id счетов через з�
             raise HTTPException(500, f"{type(e).__name__}: {e}") from e
         _cache[key] = (time.time(), data)
         return data
+
+
+SETTINGS_PATH = DATA_DIR / "settings.json"
+DEFAULT_SETTINGS = {
+    # кредитные деньги (грейс-период кредиток), лежащие на одном из счетов
+    "credit": {"enabled": False, "amount": 0.0, "account_id": ""},
+    # суммы вне подключённых площадок: кошелёк Steam, Альфа и т. п.
+    "manual": [],
+}
+
+
+def load_settings() -> dict:
+    try:
+        saved = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        saved = {}
+    out = json.loads(json.dumps(DEFAULT_SETTINGS))
+    for k, v in saved.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k].update(v)
+        else:
+            out[k] = v
+    return out
+
+
+@app.get("/api/settings")
+def get_settings():
+    return load_settings()
+
+
+@app.post("/api/settings")
+def save_settings(body: dict = Body(...)):
+    s = load_settings()
+    credit = body.get("credit")
+    if isinstance(credit, dict):
+        try:
+            amount = max(0.0, float(credit.get("amount", s["credit"]["amount"]) or 0))
+        except (TypeError, ValueError) as e:
+            raise HTTPException(400, "Сумма кредита должна быть числом") from e
+        s["credit"] = {
+            "enabled": bool(credit.get("enabled", s["credit"]["enabled"])),
+            "amount": amount,
+            "account_id": str(credit.get("account_id", s["credit"]["account_id"]) or ""),
+        }
+    manual = body.get("manual")
+    if isinstance(manual, list):
+        items = []
+        for it in manual:
+            name = str((it or {}).get("name") or "").strip()[:60]
+            cur = str((it or {}).get("currency") or "RUB").upper()
+            if cur not in capital.CURRENCIES:
+                raise HTTPException(400, f"Валюта {cur} не поддерживается")
+            try:
+                amount = float((it or {}).get("amount") or 0)
+            except (TypeError, ValueError) as e:
+                raise HTTPException(400, f"Сумма для «{name}» должна быть числом") from e
+            if name:
+                items.append({"name": name, "amount": amount, "currency": cur})
+        s["manual"] = items
+    SETTINGS_PATH.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+    return s
+
+
+@app.get("/api/capital")
+def capital_report(force: bool = False):
+    data = report(accounts="", force=force, demo=False)  # все счета Т-Инвестиций
+    try:
+        return _clean(capital.build(data["series"]["days"], data["series"]["value"], load_settings()))
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        raise HTTPException(500, f"{type(e).__name__}: {e}") from e
 
 
 @app.middleware("http")

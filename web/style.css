@@ -124,3 +124,12 @@ tfoot td { font-weight: 600; border-top: 1px solid var(--axis); }
 ul.notes { margin: 6px 0; padding-left: 18px; color: var(--ink-2); }
 tr.cell-sel td:first-child { font-weight: 600; }
 [hidden] { display: none !important; }
+.credit-row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 6px 0 10px; }
+.credit-row input[type=number] { font: inherit; width: 140px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); }
+.credit-stats { display: flex; flex-wrap: wrap; gap: 8px 28px; font-size: 13px; }
+.credit-stats b { font-size: 15px; }
+.manual-row { display: grid; grid-template-columns: 1fr 130px 80px 32px; gap: 8px; margin-bottom: 8px; }
+.manual-row input, .manual-row select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); min-width: 0; }
+.manual-row button { padding: 0; }
+.warn { color: var(--ink-2); font-size: 12.5px; margin: 4px 0 14px; }
+.kpi.own { border-color: var(--accent); }

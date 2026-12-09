@@ -644,6 +644,24 @@ class Model:
         return {"items": items, "total_gross": sum(i["gross"] for i in items),
                 "total_net": sum(i["net"] for i in items), "source": "dohod.ru"}
 
+    def account_stats(self) -> dict[str, dict]:
+        """По каждому счёту: оценка брокера, чистые пополнения и заработок."""
+        out = {}
+        for a in self.accounts:
+            acc = a["id"]
+            net_in = 0.0
+            for op in self.ops:
+                if op.account != acc:
+                    continue
+                if op.type in EXT_IN or op.type in EXT_OUT:
+                    net_in += op.rub
+                elif op.type in OFF_ACCOUNT:
+                    net_in -= op.rub
+            p = self.portfolios.get(acc) or {}
+            value = q(p.get("totalAmountPortfolio"))
+            out[acc] = {"value": value, "net_in": net_in, "profit": value - net_in}
+        return out
+
     # ------------------------------------------------------------------ сверка
     def reconciliation(self, positions: list[dict]) -> list[dict]:
         out = []

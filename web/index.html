@@ -25,6 +25,7 @@
   <button data-tab="positions">Позиции</button>
   <button data-tab="dividends">Дивиденды</button>
   <button data-tab="flows">Пополнения</button>
+  <button data-tab="capital" id="capitalTab">Капитал</button>
 </nav>
 
 <div class="period-bar" id="periodBar"></div>
@@ -36,6 +37,18 @@
   <!-- ОБЗОР -->
   <section data-panel="overview" hidden>
     <div class="kpis" id="kpis"></div>
+    <div class="card" id="creditCard" hidden>
+      <div class="card-head"><h2>Кредитные деньги</h2>
+        <label class="inline"><input type="checkbox" id="creditOn"> вычитать из капитала</label></div>
+      <p class="hint">Деньги с кредитных карт на грейс-периоде. Счёт остаётся в портфеле, доход по нему виден, но сумма кредита не считается вашим капиталом.</p>
+      <div class="credit-row">
+        <label class="inline">Сумма кредита <input type="number" id="creditAmount" min="0" step="1000" inputmode="decimal"></label>
+        <label class="inline">На счёте <select id="creditAccount"></select></label>
+        <button class="btn" id="creditSave">Сохранить</button>
+        <span class="muted" id="creditSaved"></span>
+      </div>
+      <div id="creditStats" class="credit-stats"></div>
+    </div>
     <div class="card">
       <div class="card-head">
         <h2>Стоимость портфеля и вложения</h2>
@@ -110,6 +123,24 @@
     <div class="card"><h2>Пополнения и выводы по годам</h2><div class="chart" id="flowsChart"></div>
       <div class="table-wrap"><table id="flowsTable"></table></div>
       <p class="hint">Переводы между собственными счетами взаимно сокращаются, когда выбраны все счета. Дивиденды, выплаченные на карту (ИИС), считаются выводом.</p></div>
+  </section>
+
+  <!-- КАПИТАЛ -->
+  <section data-panel="capital" hidden>
+    <div id="capLoading" class="loading" hidden>Собираю балансы со всех площадок…</div>
+    <div class="kpis" id="capKpis"></div>
+    <div class="card"><h2>Капитал по дням</h2>
+      <p class="hint">Все счета Т-Инвестиций — с первого дня по операциям. Bybit, суммы «вручную» и кредит — по снимкам: приложение сохраняет их в каждый день, когда вы его открываете, начиная с <span id="capSince"></span>.</p>
+      <div class="chart" id="capChart"></div></div>
+    <div class="grid2">
+      <div class="card"><h2>Bybit</h2><div id="bybitBox"></div></div>
+      <div class="card"><h2>Вручную</h2>
+        <p class="hint">Всё, что не подключено по API: кошелёк Steam, счёт в Альфе, наличные. Суммы в валюте пересчитываются по курсу ЦБ.</p>
+        <div id="manualBox"></div>
+        <div class="credit-row"><button class="btn" id="manualAdd">+ Добавить</button><button class="btn primary" id="manualSave">Сохранить</button><span class="muted" id="manualSaved"></span></div>
+      </div>
+    </div>
+    <div class="warn" id="capWarn" hidden></div>
   </section>
 </main>
 

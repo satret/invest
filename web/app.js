@@ -115,6 +115,7 @@ async function load(force = false) {
     const body = await r.json();
     if (!r.ok) throw new Error(body.detail || r.statusText);
     state.data = body;
+    try { state.settings = await (await fetch("/api/settings")).json(); } catch (e) { state.settings = null; }
     $("#updated").textContent = (body.demo ? "демо-данные · " : "обновлено ") + body.generated;
     $("#loading").hidden = true;
     renderAll();
@@ -160,15 +161,21 @@ function renderAccounts() {
 function renderOverview() {
   const d = state.data, s = d.summary;
   const income = s.dividends - s.div_tax + s.coupons;
+  const cr = creditAdjustment();
   const kpis = [
-    ["Стоимость портфеля", rub(s.value), `${s.positions} позиций, из них акций — ${s.shares_positions} (${nf0.format(s.shares)} шт.)`],
-    ["Вложено (чистые пополнения)", rub(s.invested), `пополнено ${rubShort(s.deposits)}, выведено ${rubShort(s.withdrawals)}; учтены выводы бумаг и дивиденды на карту`],
-    ["Прибыль за всё время", `<span class="${cls(s.profit)}">${signed(s.profit)}</span>`, `${pct(s.invested ? s.profit / s.invested : null)} к вложенному`],
+    cr
+      ? ["Собственный капитал", rub(s.value - cr.amount), `портфель ${rubShort(s.value)} − кредит ${rubShort(cr.amount)} · ${s.positions} позиций`]
+      : ["Стоимость портфеля", rub(s.value), `${s.positions} позиций, из них акций — ${s.shares_positions} (${nf0.format(s.shares)} шт.)`],
+    [cr ? "Вложено своих денег" : "Вложено (чистые пополнения)", rub(s.invested - (cr ? cr.amount : 0)),
+      cr ? `чистые пополнения ${rubShort(s.invested)} − кредит ${rubShort(cr.amount)}`
+         : `пополнено ${rubShort(s.deposits)}, выведено ${rubShort(s.withdrawals)}; учтены выводы бумаг и дивиденды на карту`],
+    ["Прибыль за всё время", `<span class="${cls(s.profit)}">${signed(s.profit)}</span>`, `${pct(s.invested - (cr ? cr.amount : 0) > 0 ? s.profit / (s.invested - (cr ? cr.amount : 0)) : null)} к вложенному`],
     ["Доходность, % годовых (XIRR)", `<span class="${cls(s.xirr)}">${pct(s.xirr)}</span>`, `TWR за всё время ${pct(s.twr)} · с ${ruDate(s.first_day)}`],
     ["Дивиденды и купоны получено", rub(income), `дивиденды ${rubShort(s.dividends)} − налог ${rubShort(s.div_tax)}, купоны ${rubShort(s.coupons)}`],
     ["Ожидаемые дивиденды, 12 мес", rub(s.future_div_net), `после НДФЛ 13 % · до налога ${rubShort(s.future_div_gross)}`],
   ];
   $("#kpis").innerHTML = kpis.map(([l, v, sub]) => `<div class="kpi"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${sub}</div></div>`).join("");
+  renderCredit();
 
   // выбор бенчмарка для симуляции
   $("#simBench").innerHTML = BENCH_ORDER.filter((c) => d.benchmarks[c] && c !== "SP500_USD")
@@ -241,6 +248,65 @@ function renderOverview() {
   }
   $("#notesCard").hidden = !notes.length;
   $("#notes").innerHTML = `<ul class="notes">${notes.map((n) => `<li>${n}</li>`).join("")}</ul>`;
+}
+
+// ---------- КРЕДИТНЫЕ ДЕНЬГИ ----------
+function creditAccountId() {
+  const c = state.settings?.credit || {};
+  if (c.account_id) return c.account_id;
+  const nz = state.data.accounts.find((a) => (a.name || "").trim().toLowerCase() === "нз");
+  return nz ? nz.id : "";
+}
+// Вычет кредита действует, если он включён и счёт с кредитом выбран в фильтре.
+function creditAdjustment() {
+  const c = state.settings?.credit;
+  if (state.data.demo || !c || !c.enabled || !(c.amount > 0)) return null;
+  const acc = state.data.accounts.find((a) => a.id === creditAccountId());
+  if (!acc || !acc.selected) return null;
+  return { amount: c.amount, account: acc };
+}
+
+function renderCredit() {
+  const card = $("#creditCard");
+  if (state.data.demo || !state.settings) { card.hidden = true; return; }
+  card.hidden = false;
+  const c = state.settings.credit;
+  const accId = creditAccountId();
+  $("#creditOn").checked = !!c.enabled;
+  if (document.activeElement !== $("#creditAmount")) $("#creditAmount").value = c.amount || "";
+  $("#creditAccount").innerHTML = state.data.accounts
+    .map((a) => `<option value="${a.id}" ${a.id === accId ? "selected" : ""}>${esc(a.name)}</option>`).join("");
+  const st = state.data.account_stats?.[accId];
+  const acc = state.data.accounts.find((a) => a.id === accId);
+  if (!st) {
+    $("#creditStats").innerHTML = `<span class="muted">Счёт «${esc(acc?.name || "?")}» не выбран в фильтре счетов — вычет не применяется.</span>`;
+    return;
+  }
+  const amount = c.amount || 0;
+  const items = [
+    ["Стоимость счёта", rub(st.value)],
+    ["Пополнено (нетто)", rub(st.net_in)],
+    ["Заработано на счёте", `<span class="${cls(st.profit)}">${signed(st.profit)}</span>${st.net_in > 0 ? ` <span class="muted">(${pct(st.profit / st.net_in)})</span>` : ""}`],
+  ];
+  if (amount) items.push(["Останется после погашения", `<span class="${cls(st.value - amount)}">${rub(st.value - amount)}</span>`]);
+  $("#creditStats").innerHTML = items.map(([l, v]) => `<div><div class="muted">${l}</div><b>${v}</b></div>`).join("");
+}
+
+async function saveCredit(patch) {
+  const credit = {
+    enabled: $("#creditOn").checked,
+    amount: parseFloat(String($("#creditAmount").value).replace(",", ".")) || 0,
+    account_id: $("#creditAccount").value,
+    ...patch,
+  };
+  const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credit }) });
+  const body = await r.json();
+  if (!r.ok) { $("#creditSaved").textContent = body.detail || "Ошибка"; return; }
+  state.settings = body;
+  state.capital = null;  // кредит влияет на «Капитал»
+  $("#creditSaved").textContent = "сохранено";
+  setTimeout(() => ($("#creditSaved").textContent = ""), 1500);
+  renderAll();
 }
 
 // ---------- СРАВНЕНИЕ ----------
@@ -521,6 +587,111 @@ function renderFlows() {
   $("#flowsTable").innerHTML = h + "</tbody>";
 }
 
+// ---------- КАПИТАЛ ----------
+// Цвет следует за источником, а не за его местом в списке.
+const CAP_SLOT = { tinvest: 1, bybit: 2, manual: 3 };
+const CURRENCIES = ["RUB", "USD", "USDT", "EUR", "CNY"];
+
+async function loadCapital(force = false) {
+  $("#capLoading").hidden = false;
+  try {
+    const r = await fetch("/api/capital" + (force ? "?force=true" : ""));
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.detail || r.statusText);
+    state.capital = body;
+    state.manualDraft = null;
+  } catch (e) {
+    state.capital = { error: e.message };
+  } finally {
+    $("#capLoading").hidden = true;
+  }
+  if (state.tab === "capital") renderCapital();
+}
+
+function renderCapital() {
+  const c = state.capital;
+  if (!c) { loadCapital(); return; }
+  if (c.error) { $("#capKpis").innerHTML = `<div class="error">Ошибка: ${esc(c.error)}</div>`; return; }
+  const src = Object.fromEntries(c.sources.map((x) => [x.key, x]));
+  const share = (v) => (c.total && v != null ? ` · ${pct(v / c.total, 0, false)} капитала` : "");
+  const kpis = [
+    ["Капитал всего", rub(c.total), "все площадки вместе, по текущим ценам"],
+    ["Т-Инвестиции", rub(src.tinvest.rub), "все счета" + share(src.tinvest.rub)],
+    ["Bybit", src.bybit.rub == null ? "—" : rub(src.bybit.rub),
+      src.bybit.configured ? (src.bybit.usd != null ? `$${nf0.format(src.bybit.usd)} по курсу ЦБ ${num(c.fx.USD)} ₽` : "последний снимок") + share(src.bybit.rub)
+        : "не подключён — нужен ключ API"],
+    ["Вручную", rub(src.manual.rub), `${c.manual.length} ${c.manual.length === 1 ? "позиция" : "позиций"}` + share(src.manual.rub)],
+  ];
+  if (c.credit) kpis.push(["Кредит", `<span class="neg">−${rub(c.credit)}</span>`, "деньги с кредиток, вычитаются (настройка на «Обзоре»)"]);
+  kpis.push(["Собственный капитал", rub(c.own), c.credit ? "капитал минус кредит" : "кредит не вычитается — включите его на «Обзоре»", "own"]);
+  $("#capKpis").innerHTML = kpis.map(([l, v, sub, k]) => `<div class="kpi ${k || ""}"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${sub}</div></div>`).join("");
+
+  // график: источники стопкой, кредит — вниз от нуля, собственный капитал — линия
+  const h = c.history;
+  const o = baseOpts();
+  o.tooltip.valueFormatter = (v) => (v == null ? "—" : rub(v));
+  o.xAxis = { type: "category", data: h.days, ...baseAxis(), splitLine: { show: false }, axisLabel: { ...baseAxis().axisLabel, formatter: (d) => d.slice(0, 7) } };
+  o.yAxis = { type: "value", ...baseAxis(), axisLabel: { ...baseAxis().axisLabel, formatter: rubShort } };
+  const area = (key, name, data) => ({
+    name, type: "line", stack: "cap", data, symbol: "none", connectNulls: false,
+    lineStyle: { width: 0 }, areaStyle: { color: slot(CAP_SLOT[key]), opacity: 0.85 }, itemStyle: { color: slot(CAP_SLOT[key]) },
+  });
+  const own = h.days.map((d, i) => d < h.first_snapshot ? null :
+    (h.tinvest[i] || 0) + (h.bybit[i] || 0) + (h.manual[i] || 0) - (h.credit[i] || 0));
+  o.series = [
+    area("tinvest", "Т-Инвестиции", h.tinvest),
+    area("bybit", "Bybit", h.bybit),
+    area("manual", "Вручную", h.manual),
+  ];
+  if (h.credit.some((x) => x)) {
+    o.series.push({ name: "Кредит", type: "line", data: h.credit.map((x) => (x ? -x : null)), symbol: "none",
+      lineStyle: { width: 0 }, areaStyle: { color: css("--ink-2"), opacity: 0.35 }, itemStyle: { color: css("--ink-2") } });
+  }
+  o.series.push({ name: "Собственный капитал", type: "line", data: own, symbol: own.filter((x) => x != null).length < 3 ? "circle" : "none",
+    symbolSize: 8, lineStyle: { width: 2, color: css("--ink") }, itemStyle: { color: css("--ink") } });
+  chart("capChart").setOption(o, true);
+  $("#capSince").textContent = ruDate(h.first_snapshot);
+
+  // Bybit
+  if (!src.bybit.configured) {
+    $("#bybitBox").innerHTML = `<p class="hint">Bybit не подключён. Создайте ключ: Профиль → API → «Создать новый ключ» → «Системный», права <b>только чтение</b>
+      (кошелёк, Earn). Добавьте в <code>.env</code> строки <code>BYBIT_API_KEY=…</code> и <code>BYBIT_API_SECRET=…</code> и перезапустите приложение.</p>`;
+  } else if (!c.bybit) {
+    $("#bybitBox").innerHTML = `<p class="hint">Не удалось получить балансы — подробности ниже.</p>`;
+  } else {
+    const rows = c.bybit.rows;
+    $("#bybitBox").innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr><th>Монета</th><th>Кошелёк</th><th>Количество</th><th>$</th><th>₽</th></tr></thead><tbody>` +
+      rows.map((r) => `<tr><td><b>${esc(r.coin)}</b></td><td>${esc(r.wallet_name)}</td><td>${num(r.qty, 6)}</td><td>${nf2.format(r.usd)}</td><td>${rub(r.usd * c.fx.USD)}</td></tr>`).join("") +
+      `</tbody></table></div><p class="hint">${c.bybit.dust?.count ? `Ещё ${c.bybit.dust.count} монет дешевле цента скрыто. ` : ""}Цены — спот Bybit к USDT, USDT считается за доллар по курсу ЦБ.</p>` : `<p class="hint">Балансов нет.</p>`;
+  }
+
+  renderManual();
+  const w = $("#capWarn");
+  w.hidden = !c.warnings.length;
+  w.innerHTML = c.warnings.map(esc).join("<br>");
+}
+
+function renderManual() {
+  const items = state.manualDraft || (state.manualDraft = state.capital.manual.map(({ name, amount, currency }) => ({ name, amount, currency })));
+  $("#manualBox").innerHTML = items.length ? items.map((it, i) => `<div class="manual-row" data-i="${i}">
+      <input data-f="name" placeholder="Название, например Steam" value="${esc(it.name)}">
+      <input data-f="amount" type="number" step="any" inputmode="decimal" placeholder="Сумма" value="${it.amount ?? ""}">
+      <select data-f="currency">${CURRENCIES.map((cur) => `<option ${cur === it.currency ? "selected" : ""}>${cur}</option>`).join("")}</select>
+      <button class="btn" data-del="${i}" title="Удалить">×</button></div>`).join("")
+    : `<p class="hint">Пока пусто.</p>`;
+}
+
+async function saveManual() {
+  const manual = state.manualDraft.filter((it) => it.name.trim());
+  const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ manual }) });
+  const body = await r.json();
+  if (!r.ok) { $("#manualSaved").textContent = body.detail || "Ошибка"; return; }
+  state.settings = body;
+  $("#manualSaved").textContent = "сохранено";
+  setTimeout(() => ($("#manualSaved").textContent = ""), 1500);
+  loadCapital();
+}
+
 // ---------- общий рендер ----------
 function renderAll() {
   if (!state.data) return;
@@ -530,7 +701,11 @@ function renderAll() {
   renderPeriodBar();
   $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.tab));
   $$("section[data-panel]").forEach((s) => (s.hidden = s.dataset.panel !== state.tab));
-  const r = { overview: renderOverview, compare: renderCompare, positions: renderPositions, dividends: renderDividends, flows: renderFlows }[state.tab];
+  $("#capitalTab").hidden = !!state.data.demo;
+  if (state.tab === "capital" && state.data.demo) state.tab = "overview";
+  const r = { overview: renderOverview, compare: renderCompare, positions: renderPositions, dividends: renderDividends, flows: renderFlows, capital: renderCapital }[state.tab];
+  $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.tab));
+  $$("section[data-panel]").forEach((s) => (s.hidden = s.dataset.panel !== state.tab));
   r();
   Object.values(charts).forEach((c) => c.resize());
   save();
@@ -570,7 +745,24 @@ $("#posTable").addEventListener("click", (e) => {
   const tr = e.target.closest("tr[data-uid]");
   if (tr) renderDetail(tr.dataset.uid);
 });
-$("#refreshBtn").addEventListener("click", () => load(true));
+$("#refreshBtn").addEventListener("click", () => { state.capital = null; load(true); });
+$("#manualAdd").addEventListener("click", () => { state.manualDraft.push({ name: "", amount: "", currency: "RUB" }); renderManual(); });
+$("#manualSave").addEventListener("click", saveManual);
+$("#manualBox").addEventListener("input", (e) => {
+  const row = e.target.closest(".manual-row");
+  if (!row || !e.target.dataset.f) return;
+  const it = state.manualDraft[+row.dataset.i];
+  it[e.target.dataset.f] = e.target.dataset.f === "amount" ? parseFloat(String(e.target.value).replace(",", ".")) || 0 : e.target.value;
+});
+$("#manualBox").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-del]");
+  if (!b) return;
+  state.manualDraft.splice(+b.dataset.del, 1);
+  renderManual();
+});
+$("#creditOn").addEventListener("change", () => saveCredit());
+$("#creditSave").addEventListener("click", () => saveCredit());
+$("#creditAmount").addEventListener("keydown", (e) => { if (e.key === "Enter") saveCredit(); });
 $("#accBtn").addEventListener("click", () => ($("#accMenu").hidden = !$("#accMenu").hidden));
 $("#accMenu").addEventListener("click", (e) => {
   if (e.target.id === "accAll") $$("#accMenu input").forEach((i) => (i.checked = true));

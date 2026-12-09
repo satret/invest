@@ -152,8 +152,10 @@ function renderAccounts() {
   const sel = accs.filter((a) => a.selected);
   $("#accBtn").textContent = "Счета: " + (sel.length === accs.length ? "все" : sel.length === 1 ? sel[0].name : sel.length + " из " + accs.length) + " ▾";
   $("#accMenu").innerHTML =
+    `<div class="menu-head">Счета Т-Инвестиций</div>` +
     accs.map((a) => `<label><input type="checkbox" value="${a.id}" ${a.selected ? "checked" : ""}>
       <span>${esc(a.name)} <span class="muted">· ${esc(a.type)} · с ${ruDate(a.opened)}</span></span></label>`).join("") +
+    (state.data.demo ? "" : `<div class="menu-note">Bybit и другие площадки — на вкладке <a id="accToCapital">«Капитал»</a></div>`) +
     `<div class="row-actions"><button class="btn" id="accAll">Все</button><button class="btn primary" id="accApply">Применить</button></div>`;
 }
 
@@ -766,6 +768,7 @@ $("#creditAmount").addEventListener("keydown", (e) => { if (e.key === "Enter") s
 $("#accBtn").addEventListener("click", () => ($("#accMenu").hidden = !$("#accMenu").hidden));
 $("#accMenu").addEventListener("click", (e) => {
   if (e.target.id === "accAll") $$("#accMenu input").forEach((i) => (i.checked = true));
+  if (e.target.id === "accToCapital") { $("#accMenu").hidden = true; state.tab = "capital"; renderAll(); return; }
   if (e.target.id === "accApply") {
     const ids = $$("#accMenu input:checked").map((i) => i.value);
     state.accounts = ids.length === state.data.accounts.length ? null : ids;

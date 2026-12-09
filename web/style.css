@@ -57,7 +57,11 @@ body {
 }
 .menu label { display: flex; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; align-items: baseline; }
 .menu label:hover { background: var(--page); }
-.menu .row-actions { display: flex; gap: 6px; padding: 6px; border-top: 1px solid var(--border); margin-top: 6px; }
+.menu .row-actions { display: flex; gap: 6px; padding: 8px 6px; border-top: 1px solid var(--border); margin-top: 6px;
+  position: sticky; bottom: -8px; background: var(--surface); }
+.menu .menu-head { font-size: 12px; color: var(--ink-2); padding: 2px 6px 6px; }
+.menu .menu-note { font-size: 12px; color: var(--ink-2); padding: 6px 6px 0; }
+.menu .menu-note a { color: var(--accent); cursor: pointer; }
 
 .tabs { display: flex; gap: 2px; padding: 0 24px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; }
 .tabs button {

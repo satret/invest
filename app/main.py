@@ -129,6 +129,15 @@ def report(accounts: str = Query("", description="id счетов через з�
         return data
 
 
+@app.middleware("http")
+async def no_cache_static(request, call_next):
+    """Статика всегда перепроверяется: после обновления кода браузер не держит старые файлы."""
+    resp = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 @app.get("/")
 def index():
     return FileResponse(WEB_DIR / "index.html")

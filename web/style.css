@@ -52,7 +52,7 @@ body {
 .btn:disabled { opacity: .5; cursor: wait; }
 .acc-picker { position: relative; }
 .menu {
-  position: absolute; right: 0; top: 40px; min-width: 300px; background: var(--surface);
+  position: absolute; left: 0; top: 40px; min-width: 300px; max-width: calc(100vw - 32px); max-height: calc(100vh - 120px); overflow-y: auto; background: var(--surface);
   border: 1px solid var(--border); border-radius: 10px; padding: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12);
 }
 .menu label { display: flex; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; align-items: baseline; }

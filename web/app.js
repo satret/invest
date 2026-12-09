@@ -15,7 +15,7 @@ const BENCH_ORDER = ["IMOEX", "MCFTR", "MCFTRR", "RGBI", "RGBITR", "SP500_USD", 
 const state = {
   data: null, tab: "overview", period: "all",
   benches: new Set(["IMOEX", "MCFTRR", "SP500TR_RUB", "INFLATION"]),
-  simBench: "MCFTRR", showClosed: false, hideDead: false, annualize: false,
+  simBench: "MCFTRR", showClosed: false, hideDead: false, hideSmall: false, smallPct: 1, annualize: false,
   sort: { key: "value", dir: -1 }, accounts: null, detail: null,
 };
 try {
@@ -26,6 +26,8 @@ try {
   if (saved.accounts) state.accounts = saved.accounts;
   if (saved.tab) state.tab = saved.tab;
   if (saved.hideDead) state.hideDead = true;
+  if (saved.hideSmall) state.hideSmall = true;
+  if (saved.smallPct > 0) state.smallPct = saved.smallPct;
 } catch (e) { /* без сохранённых настроек */ }
 // Параметры в адресе важнее сохранённых: ?accounts=id1,id2&tab=compare&period=1y
 {
@@ -41,6 +43,7 @@ function save() {
     localStorage.setItem("invest-ui", JSON.stringify({
       benches: [...state.benches], period: state.period, simBench: state.simBench,
       accounts: state.accounts, tab: state.tab, hideDead: state.hideDead,
+      hideSmall: state.hideSmall, smallPct: state.smallPct,
     }));
   } catch (e) { /* игнорируем */ }
 }
@@ -438,6 +441,8 @@ function logoBadge(p) {
 }
 // Заблокированные бумаги и бумаги без цены (например, делистинг) — их можно скрыть
 const isDead = (p) => p.open && (p.blocked || !p.price);
+// Мелкие позиции: доля в портфеле меньше порога (в процентах)
+const isSmall = (p) => p.open && p.weight * 100 < state.smallPct;
 
 function enrichPositions() {
   const today = state.data.series.days.at(-1);
@@ -450,7 +455,7 @@ function enrichPositions() {
 }
 
 function renderPositions() {
-  const rows = state.data.positions.filter((p) => (state.showClosed || p.open) && !(state.hideDead && isDead(p)));
+  const rows = state.data.positions.filter((p) => (state.showClosed || p.open) && !(state.hideDead && isDead(p)) && !(state.hideSmall && isSmall(p)));
   const { key, dir } = state.sort;
   rows.sort((a, b) => {
     const x = a[key], y = b[key];
@@ -965,6 +970,15 @@ $("#annualize").addEventListener("change", (e) => { state.annualize = e.target.c
 $("#showClosed").addEventListener("change", (e) => { state.showClosed = e.target.checked; renderAll(); });
 $("#hideDead").checked = state.hideDead;
 $("#hideDead").addEventListener("change", (e) => { state.hideDead = e.target.checked; save(); renderAll(); });
+$("#hideSmall").checked = state.hideSmall;
+$("#smallPct").value = String(state.smallPct).replace(".", ",");
+$("#hideSmall").addEventListener("change", (e) => { state.hideSmall = e.target.checked; save(); renderAll(); });
+$("#smallPct").addEventListener("change", (e) => {
+  const v = parseFloat(String(e.target.value).replace(",", "."));
+  if (v > 0 && v <= 100) state.smallPct = v;
+  e.target.value = String(state.smallPct).replace(".", ",");
+  save(); renderAll();
+});
 $("#posTable").addEventListener("click", (e) => {
   const th = e.target.closest("th[data-k]");
   if (th) {

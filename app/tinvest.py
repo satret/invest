@@ -15,7 +15,15 @@ DAY = 24 * HOUR
 
 
 class TInvestError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status  # 0 — нет связи / лимит
+
+
+def _definitive(e: Exception) -> bool:
+    """Отказ по существу (бумага не найдена, нет доступа): такой ответ можно запомнить как «нет данных».
+    Сбой связи или ошибку сервера запоминать нельзя — иначе пустой ответ останется в кэше навсегда."""
+    return isinstance(e, TInvestError) and 400 <= e.status < 500 and e.status != 429
 
 
 def q(v: Any) -> float:
@@ -48,8 +56,11 @@ class TInvest:
                 reset = int(r.headers.get("x-ratelimit-reset", "5") or 5)
                 time.sleep(min(max(reset, 1), 60))
                 continue
+            if r.status_code >= 500 and attempt < 4:
+                time.sleep(2)
+                continue
             if r.status_code >= 400:
-                raise TInvestError(f"{method}: HTTP {r.status_code} {r.text[:300]}")
+                raise TInvestError(f"{method}: HTTP {r.status_code} {r.text[:300]}", r.status_code)
             return r.json()
         raise TInvestError(f"{method}: превышен лимит запросов")
 
@@ -109,10 +120,15 @@ class TInvest:
                     "InstrumentsService/GetInstrumentBy", {"idType": "INSTRUMENT_ID_TYPE_UID", "id": uid}
                 )
                 return res.get("instrument", {})
-            except TInvestError:
-                return {}
+            except TInvestError as e:
+                if _definitive(e):
+                    return {}
+                raise
 
-        return db.cached(f"ti:instr:{uid}", 7 * DAY, load) or None
+        try:
+            return db.cached(f"ti:instr:{uid}", 7 * DAY, load) or None
+        except (TInvestError, httpx.TransportError):
+            return None  # временный сбой: в этот раз без справочника, в кэш не попадает
 
     def instrument_by_figi(self, figi: str) -> dict | None:
         def load():
@@ -121,10 +137,15 @@ class TInvest:
                     "InstrumentsService/GetInstrumentBy", {"idType": "INSTRUMENT_ID_TYPE_FIGI", "id": figi}
                 )
                 return res.get("instrument", {})
-            except TInvestError:
-                return {}
+            except TInvestError as e:
+                if _definitive(e):
+                    return {}
+                raise
 
-        return db.cached(f"ti:figi:{figi}", 7 * DAY, load) or None
+        try:
+            return db.cached(f"ti:figi:{figi}", 7 * DAY, load) or None
+        except (TInvestError, httpx.TransportError):
+            return None
 
     # --- свечи ---------------------------------------------------------------
     def daily_closes(self, uid: str, start: date, end: date) -> dict[str, float]:
@@ -142,11 +163,16 @@ class TInvest:
                         "MarketDataService/GetCandles",
                         {"instrumentId": uid, "from": iso(fr), "to": iso(to), "interval": "CANDLE_INTERVAL_DAY"},
                     )
-                except TInvestError:
-                    return {}
+                except TInvestError as e:
+                    if _definitive(e):
+                        return {}
+                    raise
                 return {c["time"][:10]: q(c.get("close")) for c in res.get("candles", [])}
 
-            out.update(db.cached(f"ti:candles:{uid}:{year}", ttl, load))
+            try:
+                out.update(db.cached(f"ti:candles:{uid}:{year}", ttl, load))
+            except (TInvestError, httpx.TransportError):
+                continue  # временный сбой: год без свечей только в этот раз, в кэш не попадает
         return out
 
     def last_prices(self, uids: list[str]) -> dict[str, float]:
